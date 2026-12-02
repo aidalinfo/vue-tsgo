@@ -21,8 +21,9 @@ vue-go-tsc par job Sève, et faut-il réécrire en Rust ?
   SFC généré (≈ 0,3 Mio par fichier). Avec `@vue/language-core` 3.x, chaque
   fichier est libéré (`disposeVirtualCode`) ; avec la 2.x (vue-tsc 2.2.12,
   comme Pulse ERP), qui ne sait pas libérer un fichier, le worker est remplacé
-  tous les 500 fichiers. Mesures sur le banc ci-dessous ; la mesure sur le job
-  réel de pulse-erp est au § 3.
+  tous les 500 fichiers. **Mesuré sur le job réel de pulse-erp : pic mémoire
+  du job −949 Mio (6 345 → 5 397 Mio, −15 %), pic de Node −631 Mio (−46 %),
+  même durée** (§ 3).
 
 ## 1. Sources
 
@@ -151,6 +152,23 @@ bruit. La raison : ERP utilise le `@vue/language-core` 2.2.12 de son vue-tsc,
 qui n'a pas `disposeVirtualCode`, et l'appel optionnel ne faisait rien. D'où
 le remplacement périodique du worker pour la 2.x.
 
+**Mesure réelle après correction** (tâche `t_mx6r5i0asma7`, vue-go-tsc à
+`eefb612`, typecheck `app` de pulse-erp dans les réglages de la CI, runs
+alternés OLD/NEW/OLD/NEW sur un même runner Ryzen 5 3600) :
+
+| | ancien plugin (0.3.2) | nouveau | écart |
+|---|---|---|---|
+| pic de l'arbre (tsgo + Node) | 6 402 / 6 288 Mio | 5 392 / 5 401 Mio | **−949 Mio (−15 %)** |
+| pic de Node | 1 379 / 1 375 Mio | 748 / 744 Mio | **−631 Mio (−46 %)** |
+| VmHWM de tsgo | 5 043 / 4 933 Mio | 4 942 / 4 948 Mio | inchangé |
+| durée | 40,2 / 43,7 s | 40,1 / 44,2 s | inchangée |
+| CPU de Node | 20 / 21 s | 23 / 25 s | +3,5 s (redémarrages du worker) |
+| erreurs TS | 0 | 0 | identiques |
+
+Le job de typecheck d'ERP tient donc sous 5,5 Gio au lieu de 6,4 Gio, ce qui
+laisse la marge pour `--checkers 2` (+850 Mio, −33 % de durée) sous les 8 Gio
+du job.
+
 ### Variantes mesurées (desktop-pulsemyit, même job)
 
 | variante | RSS arbre | VmHWM tsgo | durée | CPU tsgo + Node | erreurs |
@@ -209,7 +227,7 @@ apporte les optimisations du checker Go sans rien changer à Golar.
 | 1 | **Fait** : lanceur sans échantillon d'inactivité dans un cgroup, quota `cpu.max` appliqué | jobs sans `GOMAXPROCS` fixé : plus de run mono-cœur sur un runner chargé | lanceur |
 | 2 | Rendre le code virtuel Volar déterministe, puis garder le `.tsbuildinfo` entre runs | sur un petit changement, seuls les fichiers touchés et leurs dépendants sont revérifiés | plugin Volar / Golar, puis CI |
 | 3 | `--codegen=go` dans la CI, une fois la parité vérifiée sur les cas d'erreur | −1 Gio de RSS, −26 % de durée (mesuré) | `internal/vue/codegen` + CI |
-| 4 | `--checkers 2` (avec le levier 3 pour rester sous 8 Gio) | −33 % de durée, +850 Mio (mesuré) | CI du projet |
+| 4 | `--checkers 2` : tient désormais sous 8 Gio avec le codegen recyclé (≈ 6,25 Gio attendus) | −33 % de durée, +850 Mio (mesuré) | CI du projet |
 | 5 | Remonter typescript-go (TypeScript 7.1) | gains du checker Go, sans code Golar | sous-module + patch |
 | 6 | Réduire ce que le vérificateur garde en double (dans la veine de 0.3.2), guidé par memwatch | quelques % de tas par correctif | patch typescript-go |
 | 7 | Ne pas lancer deux programmes (`shared` puis `app`) si `app` inclut déjà `shared/**` | un passage complet en moins | CI de projet-erp-crm-v2 |

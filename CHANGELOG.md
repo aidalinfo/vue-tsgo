@@ -19,7 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   started ahead so it loads in the background. Measured on the plugin with one
   worker and synthetic SFCs: 4,000 SFCs with vue-tsc 3.x used 1,751 MiB, now
   ~480 MiB; 2,000 SFCs with vue-tsc 2.2.12 used ~1,000 MiB, now ~585 MiB
-  (about +0.5–1 s for the worker restarts). The generated code is unchanged.
+  (about +0.5–1 s for the worker restarts). On the Pulse ERP typecheck job
+  (vue-tsc 2.2.12, 1,831 SFCs, CI settings, 2 alternated runs each on one
+  runner): job peak memory 6,345 → 5,397 MiB (−949 MiB, −15 %), Node peak
+  1,377 → 746 MiB, same duration (+3.5 s of Node CPU for the restarts).
+  The generated code is unchanged (identical diagnostics).
   Workers now send their responses through the main thread instead of their
   own stdout, so a recycled worker never loses its last response.
 
