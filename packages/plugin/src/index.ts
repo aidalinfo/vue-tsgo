@@ -58,26 +58,54 @@ export type CreatePluginOptions = {
 		*/
 	extraExtensions?: string[] | undefined
 	createServiceCode: (fileName: string, sourceText: string) => Promisable<ServiceCode>
+	/**
+		* Replace a worker by a fresh one after it generated this many files.
+		* For code generators that keep per-file state they cannot release:
+		* recycling the worker frees its whole heap. Unset: workers live as long
+		* as the plugin. GOLAR_PLUGIN_WORKER_MAX_TASKS overrides it.
+		*/
+	maxTasksPerWorker?: number | undefined
 }
 
 export function createPlugin(opts: CreatePluginOptions) {
 	if (worker_threads.isMainThread) {
 		const workerCount = Number(process.env.GOLAR_PLUGIN_WORKERS) || Math.max(Math.min(os.cpus().length / 2, 4), 1)
+		const maxTasksPerWorker = Number(process.env.GOLAR_PLUGIN_WORKER_MAX_TASKS) || opts.maxTasksPerWorker || Infinity
+		// The replacement of a recycled worker is started this far ahead, so that
+		// it loads while the current one finishes its last tasks.
+		const spareAt = Math.floor(maxTasksPerWorker * 0.8)
+		type WorkerSlot = { busy: boolean, tasks: number, worker: worker_threads.Worker, spare?: worker_threads.Worker | undefined }
+		// Workers send each response back here rather than writing it to stdout
+		// themselves: a worker's stdout is forwarded to this thread asynchronously,
+		// so a recycled worker could otherwise be terminated before its last
+		// response reached tsgo.
+		function spawnWorker(w: WorkerSlot) {
+			return new worker_threads.Worker(opts.filename)
+				.on('message', (response: Uint8Array) => {
+					process.stdout.write(response)
+					w.tasks++
+					if (w.spare == null && w.tasks >= spareAt) {
+						w.spare = spawnWorker(w)
+					}
+					if (w.tasks >= maxTasksPerWorker) {
+						void w.worker.terminate()
+						w.worker = w.spare ?? spawnWorker(w)
+						w.spare = undefined
+						w.tasks = 0
+					}
+					const task = taskQueue.shift()
+					if (task == null) {
+						w.busy = false
+					} else {
+						w.worker.postMessage(task)
+					}
+				})
+		}
 		const workers = new Array(workerCount)
 			.fill(null)
 			.map(() => {
-				const w = {
-					busy: false,
-					worker: new worker_threads.Worker(opts.filename)
-						.on('message', () => {
-							const task = taskQueue.shift()
-							if (task == null) {
-								w.busy = false
-							} else {
-								w.worker.postMessage(task)
-							}
-						})
-				}
+				const w = { busy: false, tasks: 0 } as WorkerSlot
+				w.worker = spawnWorker(w)
 				return w
 			})
 
@@ -180,8 +208,10 @@ export function createPlugin(opts: CreatePluginOptions) {
 						offset = sendBuffer.writeUInt32LE(sourceMapLen, offset)
 						offset = sendBuffer.write(serviceCode.sourceMap, offset)
 
-						process.stdout.write(Buffer.copyBytesFrom(sendBuffer))
-						parentPort.postMessage(null)
+						// A copy with its own ArrayBuffer (never Buffer's shared pool), so it
+						// can be transferred.
+						const response = new Uint8Array(sendBuffer)
+						parentPort.postMessage(response, [response.buffer])
 					} else {
 						const serviceTextLen = Buffer.byteLength(serviceCode.serviceText)
 						const mappingsLen = serviceCode.mappings.length * (4 * 4)
@@ -215,8 +245,10 @@ export function createPlugin(opts: CreatePluginOptions) {
 							offset = sendBuffer.writeUInt8(mask, offset)
 						}
 
-						process.stdout.write(Buffer.copyBytesFrom(sendBuffer))
-						parentPort.postMessage(null)
+						// A copy with its own ArrayBuffer (never Buffer's shared pool), so it
+						// can be transferred.
+						const response = new Uint8Array(sendBuffer)
+						parentPort.postMessage(response, [response.buffer])
 					}
 				}
 			}

@@ -9,6 +9,12 @@ import path from 'node:path'
 
 type Promisable<T> = T | Promise<T>
 
+// Files a worker generates before it is replaced, when the language plugin
+// cannot release them. Bounds the leak to ~150 MiB per worker for the cost
+// of a worker start-up every 500 files (each start-up reloads TypeScript,
+// @vue/language-core and the tsconfig).
+const WORKER_MAX_TASKS_WITHOUT_DISPOSE = 500
+
 // Every diagnostic code a `@vue/language-core` `verification.shouldReport`
 // filters (2.2.x and 3.x): unknown props (2353/2561), unused locals (6133),
 // unknown ctx properties (2339/2551). Bit i of a mapping's suppression mask
@@ -65,6 +71,10 @@ export function createVolarPlugin(opts: CreateVolarPluginOptions) {
 	createPlugin({
 		filename: opts.filename,
 		extraExtensions: opts.languagePlugins.flatMap(p => p.typescript?.extraFileExtensions?.map(e => `.${e.extension}`) ?? []),
+		// A language plugin without disposeVirtualCode keeps every file it
+		// generated (@vue/language-core before 3.x: ~0.3 MiB per SFC, in a
+		// registry private to the module): recycle the worker instead.
+		maxTasksPerWorker: opts.languagePlugins.every(p => p.disposeVirtualCode != null) ? undefined : WORKER_MAX_TASKS_WITHOUT_DISPOSE,
 		async createServiceCode(fileName, sourceText) {
 			const cacheFile = opts.cache
 				? path.join(opts.cache.dir, createHash('sha256').update(opts.cache.key).update('\0').update(fileName).update('\0').update(sourceText).digest('hex') + '.json')

@@ -10,16 +10,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### ⚡ Performance
 
 - **Volar codegen memory no longer grows with the project** — `@vue/language-core`
-  keeps every virtual code it creates in a registry until the language plugin
-  disposes it, and the codegen never did: each `.vue` file's template ASTs and
-  codegen state stayed in the Node worker for the whole run (~0.35 MiB per
-  SFC). Each file is now disposed once its service code is sent to tsgo.
-  Measured on the plugin with one worker: 1,000 / 2,000 / 4,000 SFCs used
-  704 / 1,061 / 1,751 MiB, now 460 / 500 / 480 MiB. On Pulse ERP (1,831 SFCs,
-  ~1.3 GiB of Node RSS next to tsgo) this is about 0.5 GiB less per typecheck
-  job. The generated code is unchanged.
-
-### ⚡ Performance
+  keeps every virtual code it creates in a registry, and the codegen worker
+  never released them: each `.vue` file's codegen state stayed in the Node
+  worker for the whole run (~0.3 MiB per SFC). With `@vue/language-core` 3.x,
+  each file is now disposed (`disposeVirtualCode`) once its service code is
+  sent to tsgo. Older versions (vue-tsc 2.x) have no way to release a file:
+  the worker is then replaced by a fresh one every 500 files, its replacement
+  started ahead so it loads in the background. Measured on the plugin with one
+  worker and synthetic SFCs: 4,000 SFCs with vue-tsc 3.x used 1,751 MiB, now
+  ~480 MiB; 2,000 SFCs with vue-tsc 2.2.12 used ~1,000 MiB, now ~585 MiB
+  (about +0.5–1 s for the worker restarts). The generated code is unchanged.
+  Workers now send their responses through the main thread instead of their
+  own stdout, so a recycled worker never loses its last response.
 
 - **CI jobs no longer drop to one core** — unless `GOMAXPROCS` is set, the
   launcher sized it (and the Volar codegen workers) from the cores idle on the

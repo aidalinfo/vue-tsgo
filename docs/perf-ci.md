@@ -18,9 +18,11 @@ vue-go-tsc par job Sève, et faut-il réécrire en Rust ?
   fichiers touchés.
 - **Lanceur corrigé** pour les jobs qui ne fixent pas `GOMAXPROCS` (§ 2).
 - **Fuite du codegen Volar corrigée** (§ 3) : le worker Node gardait chaque
-  SFC généré (≈ 0,35 Mio par fichier). Sur le plugin seul, 4 000 SFC passent
-  de 1 751 à 480 Mio ; sur Pulse ERP (1 831 SFC), environ 0,5 Gio de moins
-  par job de typecheck, sans changer le code généré.
+  SFC généré (≈ 0,3 Mio par fichier). Avec `@vue/language-core` 3.x, chaque
+  fichier est libéré (`disposeVirtualCode`) ; avec la 2.x (vue-tsc 2.2.12,
+  comme Pulse ERP), qui ne sait pas libérer un fichier, le worker est remplacé
+  tous les 500 fichiers. Mesures sur le banc ci-dessous ; la mesure sur le job
+  réel de pulse-erp est au § 3.
 
 ## 1. Sources
 
@@ -127,21 +129,27 @@ L'essentiel de la mémoire est donc proportionnel à la **taille du programme**
 de Golar. Le RSS total de l'arbre (6,25 Gio) dépasse celui de tsgo (4,9 Gio)
 de ≈ 1,3 Gio : c'est Node, pour le codegen Volar.
 
-**Cette part de Node était surtout une fuite.** `@vue/language-core` range
-chaque code virtuel dans un registre (`fileRegistry`) jusqu'à
-`disposeVirtualCode`, que le plugin n'appelait pas. Banc d'essai (plugin seul,
-1 worker, SFC synthétiques de `tests/parity`) :
+**Une partie de cette mémoire Node est une fuite.** `@vue/language-core`
+range chaque code virtuel dans un registre privé au module. La 3.x permet de
+l'en retirer (`disposeVirtualCode`), que le plugin n'appelait pas ; la 2.x
+(vue-tsc 2.2.12, celle de Pulse ERP) n'offre aucun moyen de le faire. Banc
+d'essai (plugin seul, 1 worker, SFC synthétiques de `tests/parity`) :
 
-| SFC générés | avant | après `disposeVirtualCode` |
-|---|---|---|
-| 1 000 | 704 Mio | 460 Mio |
-| 2 000 | 1 061 Mio | 500 Mio |
-| 4 000 | 1 751 Mio | 480 Mio |
+| version | SFC | avant | après |
+|---|---|---|---|
+| vue-tsc 3.x | 1 000 / 2 000 / 4 000 | 704 / 1 061 / 1 751 Mio | 460 / 500 / 480 Mio (`disposeVirtualCode`) |
+| vue-tsc 2.2.12 | 2 000 | ≈ 1 000 Mio | ≈ 585 Mio (worker remplacé tous les 500 fichiers, +0,5 à 1 s) |
 
-La croissance était linéaire (≈ 0,35 Mio par SFC) et un tas plafonné à
-256 Mio faisait tomber le worker : c'était bien de la rétention, pas des
-déchets en attente du GC. Corrigé dans `packages/volar` : chaque fichier est
-libéré dès que son code de service est envoyé à tsgo.
+La croissance était linéaire et un tas plafonné à 256 Mio faisait tomber le
+worker : c'était bien de la rétention, pas des déchets en attente du GC.
+
+**Correction d'une première version de cette étude** : elle annonçait
+≈ 0,5 Gio de moins sur le job pulse-erp avec le seul `disposeVirtualCode`. La
+mesure réelle (tâche `t_mx6ps5sjodyb`, 4 runs alternés sur un même runner) n'a
+montré aucun gain : pic de l'arbre 6 228 à 6 474 Mio dans les deux cas, dans le
+bruit. La raison : ERP utilise le `@vue/language-core` 2.2.12 de son vue-tsc,
+qui n'a pas `disposeVirtualCode`, et l'appel optionnel ne faisait rien. D'où
+le remplacement périodique du worker pour la 2.x.
 
 ### Variantes mesurées (desktop-pulsemyit, même job)
 
