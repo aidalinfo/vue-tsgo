@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### ⚡ Performance
+
+- **CI jobs no longer drop to one core** — unless `GOMAXPROCS` is set, the
+  launcher sized it (and the Volar codegen workers) from the cores idle on the
+  whole host. Inside a CI job on a runner busy with other jobs that sample is
+  ~0, so a typecheck got `GOMAXPROCS=1` and a single codegen worker (seen in
+  a Sève job: 10-core quota, 12-core host at load 12). Inside a cgroup with a
+  memory limit or a CPU quota, the idle sample is now skipped: the kernel
+  already shares the cores between jobs. The cgroup CPU quota (`cpu.max`,
+  `cpu.cfs_quota_us`) now bounds `GOMAXPROCS`, as the Go runtime does for its
+  own default. Developer machines keep the idle sample.
+
+### ✨ Features
+
+- **Resource budget line** — with `--diagnostics`, `--extendedDiagnostics` or
+  `VUE_GO_TSC_VERBOSE=1`, the launcher prints the `GOMAXPROCS`, `GOMEMLIMIT`
+  and Volar worker count it chose, and the cores, idle cores, concurrent runs,
+  RAM and cgroup limit they came from. `docs/perf-ci.md` gathers the CI
+  measurements on a large Nuxt app (where the memory and CPU go, measured
+  levers, why not a Rust rewrite).
+
 ## [0.3.2] - 2026-11-11
 
 ### ⚡ Performance

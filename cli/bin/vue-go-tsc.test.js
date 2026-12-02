@@ -14,8 +14,13 @@ const {
   computeHardGoMemLimit,
   measureIdleCpus,
   resolveEnv,
+  wantsBudget,
+  formatBudget,
   registerInstance,
   cgroupMemoryLimit,
+  cgroupCpuLimit,
+  usableCpus,
+  shouldSampleIdleCpus,
   GiB,
   DEFAULT_MEM_FRACTION,
   MIN_MEM_LIMIT,
@@ -300,4 +305,73 @@ test('resolveEnv follows a hard cgroup limit instead of the free RAM', () => {
   const explicit = resolveEnv({ GOMEMLIMIT: '5GiB' }, { ...machine, hardLimit: 8 * GiB });
   assert.strictEqual(explicit.GOMEMLIMIT, '5GiB');
   assert.strictEqual(computeHardGoMemLimit(undefined), null);
+});
+
+test('wantsBudget follows the tsc performance flags and VUE_GO_TSC_VERBOSE', () => {
+  assert.strictEqual(wantsBudget(['--noEmit']), false);
+  assert.strictEqual(wantsBudget(['--noEmit', '--extendedDiagnostics']), true);
+  assert.strictEqual(wantsBudget(['--diagnostics']), true);
+  assert.strictEqual(wantsBudget([], { VUE_GO_TSC_VERBOSE: '1' }), true);
+  assert.strictEqual(wantsBudget([], { VUE_GO_TSC_VERBOSE: '0' }), false);
+});
+
+test('formatBudget reports the resolved budget and what it came from', () => {
+  const resources = { cpus: 8, idleCpus: 0.4, instances: 2, totalMem: 8 * GiB, availableMem: 6 * GiB, hardLimit: 8 * GiB, codegen: 'volar' };
+  const resolved = resolveEnv({}, resources);
+  const line = formatBudget({}, resolved, resources);
+  assert.strictEqual(
+    line,
+    `vue-go-tsc: GOMAXPROCS=1, GOMEMLIMIT=${(Number(resolved.GOMEMLIMIT) / GiB).toFixed(1)} GiB, codegen=volar, workers=1, ` +
+      'from 8 cores, 0.4 idle, 2 run(s), RAM 8.0 GiB (6.0 GiB available), cgroup limit 8.0 GiB'
+  );
+});
+
+test('formatBudget marks explicit values and keeps their syntax', () => {
+  const env = { GOMAXPROCS: '4', GOMEMLIMIT: '5GiB' };
+  const resources = { cpus: 16, totalMem: 32 * GiB, codegen: 'go' };
+  const line = formatBudget(env, resolveEnv(env, resources), resources);
+  assert.ok(line.startsWith('vue-go-tsc: GOMAXPROCS=4 (set), GOMEMLIMIT=5GiB (set), codegen=go, from 16 cores, 1 run(s)'), line);
+  assert.ok(!line.includes('workers='), 'no workers without the Volar codegen');
+  assert.ok(!line.includes('cgroup'), 'no cgroup limit reported when there is none');
+});
+
+test('cgroupCpuLimit finds the tightest quota on the cgroup or a parent (v2)', () => {
+  const read = fakeCgroupFs({
+    '/proc/self/cgroup': '0::/seve.slice/job-42/step\n',
+    '/sys/fs/cgroup/seve.slice/job-42/step/cpu.max': 'max 100000\n',
+    '/sys/fs/cgroup/seve.slice/job-42/cpu.max': '250000 100000\n',
+    '/sys/fs/cgroup/seve.slice/cpu.max': '800000 100000\n',
+  });
+  assert.strictEqual(cgroupCpuLimit(read), 2.5);
+});
+
+test('cgroupCpuLimit reads cgroup v1 and ignores unlimited quotas', () => {
+  const v1 = fakeCgroupFs({
+    '/proc/self/cgroup': '12:cpu,cpuacct:/docker/abc\n4:memory:/docker/abc\n',
+    '/sys/fs/cgroup/cpu,cpuacct/docker/abc/cpu.cfs_quota_us': '200000',
+    '/sys/fs/cgroup/cpu,cpuacct/docker/abc/cpu.cfs_period_us': '100000',
+    '/sys/fs/cgroup/cpu,cpuacct/cpu.cfs_quota_us': '-1',
+    '/sys/fs/cgroup/cpu,cpuacct/cpu.cfs_period_us': '100000',
+  });
+  assert.strictEqual(cgroupCpuLimit(v1), 2);
+  const unlimited = fakeCgroupFs({ '/proc/self/cgroup': '0::/\n', '/sys/fs/cgroup/cpu.max': 'max 100000\n' });
+  assert.strictEqual(cgroupCpuLimit(unlimited), undefined);
+  assert.strictEqual(cgroupCpuLimit(fakeCgroupFs({})), undefined);
+});
+
+test('usableCpus applies the CPU quota, rounded up', () => {
+  assert.strictEqual(usableCpus(8, undefined), 8);
+  assert.strictEqual(usableCpus(8, 2.5), 3);
+  assert.strictEqual(usableCpus(8, 0.5), 1);
+  assert.strictEqual(usableCpus(4, 16), 4);
+});
+
+test('shouldSampleIdleCpus samples only outside a CI job cgroup', () => {
+  assert.strictEqual(shouldSampleIdleCpus({}), true, 'developer machine');
+  assert.strictEqual(shouldSampleIdleCpus({}, { memoryLimit: 8 * GiB }), false, 'memory-limited job');
+  assert.strictEqual(shouldSampleIdleCpus({}, { cpuQuota: 4 }), false, 'CPU-limited job');
+  assert.strictEqual(shouldSampleIdleCpus({ GOMAXPROCS: '2' }), false, 'explicit GOMAXPROCS');
+  // Without the sample, a job on an 8-core runner keeps half of the cores
+  // instead of falling to one whenever another job is running.
+  assert.strictEqual(computeGoMaxProcs(8, 1, undefined), 4);
 });

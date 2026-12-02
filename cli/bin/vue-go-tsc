@@ -253,6 +253,39 @@ function resolveEnv(env, { cpus, totalMem, instances = 1, idleCpus, availableMem
   return out;
 }
 
+// Whether to print the resource budget: with tsc's own performance flags
+// (`--diagnostics`, `--extendedDiagnostics`) or VUE_GO_TSC_VERBOSE. The budget
+// depends on the machine's load at startup, so the same project can run in
+// 30 s on one CI runner and 2 min on another; this line tells which.
+function wantsBudget(args, env = {}) {
+  if (env.VUE_GO_TSC_VERBOSE && env.VUE_GO_TSC_VERBOSE !== '0') {
+    return true;
+  }
+  return args.some((arg) => arg === '--diagnostics' || arg === '--extendedDiagnostics');
+}
+
+// One line describing the budget `resolveEnv` gave the run and what it was
+// derived from. Values the user set explicitly are marked as such.
+function formatBudget(env, resolved, { cpus, idleCpus, instances = 1, totalMem, availableMem, hardLimit, codegen }) {
+  const gib = (bytes) => (Number.isFinite(bytes) ? `${(bytes / GiB).toFixed(1)} GiB` : 'unknown');
+  const origin = (name) => (env[name] ? ' (set)' : '');
+  const parts = [
+    `GOMAXPROCS=${resolved.GOMAXPROCS ?? 'default'}${origin('GOMAXPROCS')}`,
+    // An explicit GOMEMLIMIT keeps its own syntax (e.g. `5GiB`).
+    `GOMEMLIMIT=${env.GOMEMLIMIT || (resolved.GOMEMLIMIT ? gib(Number(resolved.GOMEMLIMIT)) : 'default')}${origin('GOMEMLIMIT')}`,
+    `codegen=${codegen}`,
+  ];
+  if (codegen === 'volar') {
+    parts.push(`workers=${resolved.GOLAR_PLUGIN_WORKERS}${origin('GOLAR_PLUGIN_WORKERS')}`);
+  }
+  const idle = Number.isFinite(idleCpus) ? `, ${idleCpus.toFixed(1)} idle` : '';
+  parts.push(
+    `from ${cpus} cores${idle}, ${instances} run(s), RAM ${gib(totalMem)} (${gib(availableMem)} available)` +
+      (Number.isFinite(hardLimit) ? `, cgroup limit ${gib(hardLimit)}` : '')
+  );
+  return `vue-go-tsc: ${parts.join(', ')}`;
+}
+
 function isProcessAlive(pid) {
   try {
     process.kill(pid, 0);
@@ -327,30 +360,17 @@ function parseCgroupBytes(text) {
   return Number.isFinite(value) && value > 0 && value < CGROUP_UNLIMITED ? value : undefined;
 }
 
-// The tightest cgroup memory limit of this process and the usage counted
-// against it: { limit, usage } (usage may be undefined), or undefined when
-// there is none (or not on Linux).
-//
-// process.constrainedMemory() only reads the process's own cgroup, but a CI
-// job or container runtime often sets the limit on a parent (the job's slice)
-// and leaves the leaf unlimited, so this walks from the process's cgroup up to
-// the root and keeps the smallest memory.max / memory.high (v2) or
-// memory.limit_in_bytes (v1).
-function cgroupMemoryLimit(readFile = (p) => fs.readFileSync(p, 'utf8'), root = '/sys/fs/cgroup') {
+// Call `visit(dir, version)` for every cgroup directory of this process that
+// carries `controller` (cgroup v2 unified hierarchy, or the v1 hierarchy of
+// that controller), from the process's own cgroup up to the root. Returns
+// false when the process's cgroups cannot be read (not on Linux).
+function walkCgroups(readFile, root, controller, visit) {
   let membership;
   try {
     membership = readFile('/proc/self/cgroup');
   } catch {
-    return undefined;
+    return false;
   }
-  let best;
-  const read = (file) => {
-    try {
-      return readFile(file);
-    } catch {
-      return undefined;
-    }
-  };
   for (const line of membership.split('\n')) {
     // <hierarchy-id>:<controllers>:<path>; the path itself may contain ':'.
     const first = line.indexOf(':');
@@ -362,30 +382,86 @@ function cgroupMemoryLimit(readFile = (p) => fs.readFileSync(p, 'utf8'), root = 
     const controllers = line.slice(first + 1, second).split(',');
     let dir = line.slice(second + 1);
     let base;
-    let files;
+    let version;
     if (id === '0' && controllers.length === 1 && controllers[0] === '') {
       base = root;
-      files = { limits: ['memory.max', 'memory.high'], usage: 'memory.current' };
-    } else if (controllers.includes('memory')) {
-      base = join(root, 'memory');
-      files = { limits: ['memory.limit_in_bytes'], usage: 'memory.usage_in_bytes' };
+      version = 2;
+    } else if (controllers.includes(controller)) {
+      base = join(root, controllers.join(','));
+      version = 1;
     } else {
       continue;
     }
     for (;;) {
-      const cgroupDir = join(base, dir);
-      for (const name of files.limits) {
-        const limit = parseCgroupBytes(read(join(cgroupDir, name)));
-        if (limit !== undefined && (!best || limit < best.limit)) {
-          best = { limit, usage: parseCgroupBytes(read(join(cgroupDir, files.usage))) };
-        }
-      }
+      visit(join(base, dir), version);
       if (dir === '/' || dir === '') {
         break;
       }
       dir = posix.dirname(dir);
     }
   }
+  return true;
+}
+
+function readOptional(readFile, file) {
+  try {
+    return readFile(file);
+  } catch {
+    return undefined;
+  }
+}
+
+// The tightest cgroup memory limit of this process and the usage counted
+// against it: { limit, usage } (usage may be undefined), or undefined when
+// there is none (or not on Linux).
+//
+// process.constrainedMemory() only reads the process's own cgroup, but a CI
+// job or container runtime often sets the limit on a parent (the job's slice)
+// and leaves the leaf unlimited, so this walks from the process's cgroup up to
+// the root and keeps the smallest memory.max / memory.high (v2) or
+// memory.limit_in_bytes (v1).
+function cgroupMemoryLimit(readFile = (p) => fs.readFileSync(p, 'utf8'), root = '/sys/fs/cgroup') {
+  let best;
+  walkCgroups(readFile, root, 'memory', (cgroupDir, version) => {
+    const files =
+      version === 2
+        ? { limits: ['memory.max', 'memory.high'], usage: 'memory.current' }
+        : { limits: ['memory.limit_in_bytes'], usage: 'memory.usage_in_bytes' };
+    for (const name of files.limits) {
+      const limit = parseCgroupBytes(readOptional(readFile, join(cgroupDir, name)));
+      if (limit !== undefined && (!best || limit < best.limit)) {
+        best = { limit, usage: parseCgroupBytes(readOptional(readFile, join(cgroupDir, files.usage))) };
+      }
+    }
+  });
+  return best;
+}
+
+// The tightest cgroup CPU quota of this process, in cores (may be fractional),
+// or undefined when there is none: cpu.max "<quota> <period>" (v2) or
+// cpu.cfs_quota_us / cpu.cfs_period_us (v1), on the process's cgroup or any
+// parent. The Go runtime honors this quota for its default GOMAXPROCS, but the
+// launcher sets GOMAXPROCS itself, so it must apply the quota too: more Go
+// threads than the quota only get the job throttled.
+function cgroupCpuLimit(readFile = (p) => fs.readFileSync(p, 'utf8'), root = '/sys/fs/cgroup') {
+  let best;
+  walkCgroups(readFile, root, 'cpu', (cgroupDir, version) => {
+    let quota;
+    let period;
+    if (version === 2) {
+      [quota, period] = String(readOptional(readFile, join(cgroupDir, 'cpu.max')) ?? '').trim().split(/\s+/).map(Number);
+    } else {
+      quota = Number(readOptional(readFile, join(cgroupDir, 'cpu.cfs_quota_us')));
+      period = Number(readOptional(readFile, join(cgroupDir, 'cpu.cfs_period_us')));
+    }
+    // "max" (v2) parses to NaN and -1 (v1) means no quota.
+    if (Number.isFinite(quota) && quota > 0 && Number.isFinite(period) && period > 0) {
+      const cores = quota / period;
+      if (best === undefined || cores < best) {
+        best = cores;
+      }
+    }
+  });
   return best;
 }
 
@@ -408,6 +484,32 @@ function freeMemory(cgroup = cgroupMemoryLimit()) {
     return Math.min(available, Math.max(0, cgroup.limit - cgroup.usage));
   }
   return available;
+}
+
+// Cores this run may use: the CPUs it may be scheduled on, bounded by the
+// cgroup CPU quota (rounded up: a 2.5-core quota still runs 3 threads at once).
+function usableCpus(available, cpuQuota) {
+  if (Number.isFinite(cpuQuota) && cpuQuota > 0) {
+    return Math.max(1, Math.min(available, Math.ceil(cpuQuota)));
+  }
+  return available;
+}
+
+// Whether GOMAXPROCS should follow the cores idle right now.
+//
+// On a developer machine, that keeps a typecheck from freezing the editor. In a
+// CI job confined to a cgroup (memory limit or CPU quota), the idle sample
+// reads the whole host (/proc/stat): on a runner busy with other jobs it falls
+// to ~0 and GOMAXPROCS to its floor (1 on an 8-core runner), with a single
+// Volar codegen worker. The run then does the same work on one core and holds
+// its memory reservation several times longer (26 s on an idle runner, 135 s
+// on a busy one for the same Nuxt app), while the kernel already shares the
+// cores fairly between the jobs' cgroups.
+function shouldSampleIdleCpus(env, { memoryLimit, cpuQuota } = {}) {
+  if (env.GOMAXPROCS) {
+    return false;
+  }
+  return !(Number.isFinite(memoryLimit) || Number.isFinite(cpuQuota));
 }
 
 // Idle cores right now, sampled over CPU_SAMPLE_MS.
@@ -436,12 +538,15 @@ async function main() {
   const { instances, unregister } = registerInstance();
   process.on('exit', unregister);
 
-  const cpus = availableCpus();
-  // Sampling costs CPU_SAMPLE_MS of startup; skip it when it cannot matter.
-  const idleCpus = process.env.GOMAXPROCS ? undefined : await sampleIdleCpus(cpus);
-
   const cgroup = cgroupMemoryLimit();
-  const env = resolveEnv(process.env, {
+  const cpuQuota = cgroupCpuLimit();
+  const cpus = usableCpus(availableCpus(), cpuQuota);
+  // Sampling costs CPU_SAMPLE_MS of startup; skip it when it cannot matter.
+  const idleCpus = shouldSampleIdleCpus(process.env, { memoryLimit: cgroup?.limit, cpuQuota })
+    ? await sampleIdleCpus(cpus)
+    : undefined;
+
+  const resources = {
     cpus,
     totalMem: totalMemory(cgroup),
     instances,
@@ -449,12 +554,18 @@ async function main() {
     availableMem: freeMemory(cgroup),
     hardLimit: cgroup?.limit,
     codegen,
+  };
+  const env = resolveEnv(process.env, {
+    ...resources,
     volar: {
       pluginEntry: VOLAR_PLUGIN,
       nodePath: process.execPath,
       tsconfig: resolveProjectConfig(args, process.cwd()),
     },
   });
+  if (wantsBudget(args, process.env)) {
+    console.error(formatBudget(process.env, env, resources));
+  }
 
   // Forward the remaining arguments to the binary
   const child = spawn(BIN_PATH, args, {
@@ -508,8 +619,13 @@ module.exports = {
   computeHardGoMemLimit,
   measureIdleCpus,
   resolveEnv,
+  wantsBudget,
+  formatBudget,
   registerInstance,
   cgroupMemoryLimit,
+  cgroupCpuLimit,
+  usableCpus,
+  shouldSampleIdleCpus,
   GiB,
   DEFAULT_CPU_FRACTION,
   DEFAULT_MEM_FRACTION,
