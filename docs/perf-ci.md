@@ -59,11 +59,27 @@ Mesuré (variante `--singleThreaded`) :
 - **Le GC n'est pas en cause sur une machine saine** : 23 à 25 cycles, 2 à 4 %
   du CPU, tas vivant ≈ 4 Gio sous `GOMEMLIMIT=6GiB`.
 - **L'écart vient donc de la vitesse des cœurs** (×3,3 à ×3,8 sur Parse et
-  Check). Les vm-seve-worker n'ont pas pu être choisis par `seve run` ; c'est
-  la lecture la plus probable pour eux aussi.
-- **fedora est un cas à part** : un marquage du GC de 456 s sur un tas de
-  4,4 Go (0,7 à 2,8 s ailleurs), puis un kill (137). Cela ressemble à du
-  thrashing mémoire de l'hôte, à confirmer avec `memory.events`.
+  Check). Confirmé pour les vm-seve-worker (relevé de l'agent d'infra, en
+  lecture seule, 2/12/2026) : les deux VM tournent sur **un AMD EPYC 7281**
+  (Zen 1, 2017) partagé, sur l'hyperviseur `sd-148476` qui fait tourner
+  40 vCPU pour 32 threads. VM100 (`vm-seve-worker-01`, 8 vCPU en mode `host`,
+  20 Gio) ; VM101 (`vm-seve-worker-02`, 4 vCPU avec le modèle générique
+  `x86-64-v2-AES`, 12 Gio, sans swap, 8 Gio de budget pour ses 2 slots). Pour un
+  run presque mono-cœur, plus de vCPU n'aide pas : il faut moins de travail
+  par job ou des cœurs plus rapides.
+- **fedora (Framework i7-1360P) : un conteneur trop petit pour ses slots.**
+  Relevé par le RMM (lecture seule) : le daemon tourne dans le conteneur
+  Docker `seve-node`, limité à **9 Gio sans swap** et **4,5 CPU**, avec
+  `SEVE_SLOTS=4` et `SEVE_JOB_MEMORY_MB=0` (pas de plafond par job). Son
+  cgroup a atteint sa limite (`memory.peak` = `memory.max`) et compte
+  1 869 714 événements `max` : le noyau y récupère de la mémoire en
+  permanence, ce qui explique le marquage du GC de 456 s. Les kills sont des
+  OOM de ce cgroup parent (`CONSTRAINT_MEMCG`, `oom_memcg=…docker-….scope`),
+  pas du cgroup du job : 6 le 2/12/2026, dont tsgo à 5,1 et 6,0 Gio et un Node
+  à 5,1 Gio. Un typecheck Nuxt de 5 à 6 Gio ne tient pas à côté d'un autre
+  job dans 9 Gio partagés entre 4 slots. À régler sur le runner (moins de
+  slots, plus de mémoire pour le conteneur ou un plafond par job), pas dans
+  vue-go-tsc.
 
 ### Le lanceur, quand le job ne fixe pas `GOMAXPROCS`
 
@@ -190,8 +206,7 @@ apporte les optimisations du checker Go sans rien changer à Golar.
 | 6 | Réduire ce que le vérificateur garde en double (dans la veine de 0.3.2), guidé par memwatch | quelques % de tas par correctif | patch typescript-go |
 | 7 | Ne pas lancer deux programmes (`shared` puis `app`) si `app` inclut déjà `shared/**` | un passage complet en moins | CI de projet-erp-crm-v2 |
 | 8 | Sève : `memory.peak` et temps CPU par unité dans l'API | décisions mesurées sans run dédié | dépôt seve |
-| 9 | Enquêter sur fedora (`memory.events`, swap de l'hôte) | supprimer les kills à 674 s | runner fedora |
+| 9 | fedora : 9 Gio sans swap pour 4 slots sans plafond par job (§ 2) → moins de slots ou plus de mémoire | supprimer les OOM du conteneur | runner fedora |
 
 Les scripts de mesure sont dans le snapshot de la tâche `t_mx6m0r249eig`
-(`app/pulse/.measure/all.sh`, `VARIANTS="A C"` pour en limiter les variantes)
-pour rejouer la mesure sur vm-seve-worker-01/02.
+(`app/pulse/.measure/all.sh`, `VARIANTS="A C"` pour en limiter les variantes).
