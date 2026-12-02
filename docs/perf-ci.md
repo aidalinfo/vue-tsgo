@@ -17,6 +17,10 @@ vue-go-tsc par job Sève, et faut-il réécrire en Rust ?
   plus rentable : corrigé, un petit changement ne revérifierait que les
   fichiers touchés.
 - **Lanceur corrigé** pour les jobs qui ne fixent pas `GOMAXPROCS` (§ 2).
+- **Fuite du codegen Volar corrigée** (§ 3) : le worker Node gardait chaque
+  SFC généré (≈ 0,35 Mio par fichier). Sur le plugin seul, 4 000 SFC passent
+  de 1 751 à 480 Mio ; sur Pulse ERP (1 831 SFC), environ 0,5 Gio de moins
+  par job de typecheck, sans changer le code généré.
 
 ## 1. Sources
 
@@ -106,6 +110,22 @@ L'essentiel de la mémoire est donc proportionnel à la **taille du programme**
 (3 M de lignes, surtout des `.d.ts` de Nuxt et des dépendances), pas au code
 de Golar. Le RSS total de l'arbre (6,25 Gio) dépasse celui de tsgo (4,9 Gio)
 de ≈ 1,3 Gio : c'est Node, pour le codegen Volar.
+
+**Cette part de Node était surtout une fuite.** `@vue/language-core` range
+chaque code virtuel dans un registre (`fileRegistry`) jusqu'à
+`disposeVirtualCode`, que le plugin n'appelait pas. Banc d'essai (plugin seul,
+1 worker, SFC synthétiques de `tests/parity`) :
+
+| SFC générés | avant | après `disposeVirtualCode` |
+|---|---|---|
+| 1 000 | 704 Mio | 460 Mio |
+| 2 000 | 1 061 Mio | 500 Mio |
+| 4 000 | 1 751 Mio | 480 Mio |
+
+La croissance était linéaire (≈ 0,35 Mio par SFC) et un tas plafonné à
+256 Mio faisait tomber le worker : c'était bien de la rétention, pas des
+déchets en attente du GC. Corrigé dans `packages/volar` : chaque fichier est
+libéré dès que son code de service est envoyé à tsgo.
 
 ### Variantes mesurées (desktop-pulsemyit, même job)
 

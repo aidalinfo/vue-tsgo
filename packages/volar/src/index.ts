@@ -1,7 +1,7 @@
 /// <reference types="@volar/typescript" />
 
 import { createPlugin, type IgnoreDirectiveMapping, type Mapping, type ScriptKind } from '@golar/plugin'
-import type { LanguagePlugin } from '@volar/language-core'
+import type { LanguagePlugin, VirtualCode } from '@volar/language-core'
 import type ts from 'typescript'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
@@ -112,7 +112,19 @@ export function createVolarPlugin(opts: CreateVolarPluginOptions) {
 				if (virtualCode == null) {
 					continue
 				}
+				try {
+					return toServiceCode(plugin, virtualCode, sourceText)
+				} finally {
+					// Each file is generated once and handed to tsgo: the language
+					// plugin must not keep it (@vue/language-core keeps every virtual
+					// code in a registry until it is disposed: ~0.35 MiB per SFC).
+					plugin.disposeVirtualCode?.(fileName, virtualCode)
+				}
+			}
+			throw new Error('Unknown language')
+	}
 
+	function toServiceCode(plugin: LanguagePlugin<string>, virtualCode: VirtualCode, sourceText: string): ServiceCodeResult {
 				const serviceScript = plugin.typescript!.getServiceScript(virtualCode)
 				const serviceText = serviceScript!.code.snapshot.getText(0, serviceScript!.code.snapshot.getLength())
 
@@ -206,8 +218,6 @@ export function createVolarPlugin(opts: CreateVolarPluginOptions) {
 					ignoreMappings,
 					mappingSuppressedCodes,
 				}
-			}
-			throw new Error('Unknown language')
 	}
 }
 

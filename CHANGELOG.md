@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### ⚡ Performance
 
+- **Volar codegen memory no longer grows with the project** — `@vue/language-core`
+  keeps every virtual code it creates in a registry until the language plugin
+  disposes it, and the codegen never did: each `.vue` file's template ASTs and
+  codegen state stayed in the Node worker for the whole run (~0.35 MiB per
+  SFC). Each file is now disposed once its service code is sent to tsgo.
+  Measured on the plugin with one worker: 1,000 / 2,000 / 4,000 SFCs used
+  704 / 1,061 / 1,751 MiB, now 460 / 500 / 480 MiB. On Pulse ERP (1,831 SFCs,
+  ~1.3 GiB of Node RSS next to tsgo) this is about 0.5 GiB less per typecheck
+  job. The generated code is unchanged.
+
+### ⚡ Performance
+
 - **CI jobs no longer drop to one core** — unless `GOMAXPROCS` is set, the
   launcher sized it (and the Volar codegen workers) from the cores idle on the
   whole host. Inside a CI job on a runner busy with other jobs that sample is
