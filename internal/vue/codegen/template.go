@@ -1463,6 +1463,46 @@ func needsQuoting(name string) bool {
 	return strings.ContainsAny(name, "-:")
 }
 
+// defaultHTMLAttributes is Volar's default vueCompilerOptions.htmlAttributes:
+// attribute names matching these patterns stay as written on components.
+var defaultHTMLAttributes = []string{"aria-*"}
+
+// shouldCamelizeComponentProp reports whether a static prop name on a
+// component is camelized, following Volar's getShouldCamelize
+// (codegen/template/elementProps.ts): only names that are already in
+// hyphenated form (no uppercase letter) and match no htmlAttributes pattern.
+// `aria-label` is therefore passed as the `'aria-label'` attribute, never as
+// the `ariaLabel` prop.
+func shouldCamelizeComponentProp(name string) bool {
+	if strings.ToLower(name) != name {
+		return false
+	}
+	for _, pattern := range defaultHTMLAttributes {
+		if prefix, ok := strings.CutSuffix(pattern, "*"); ok {
+			if strings.HasPrefix(name, prefix) {
+				return false
+			}
+		} else if name == pattern {
+			return false
+		}
+	}
+	return true
+}
+
+// writeComponentPropName writes a static component prop name: camelized when
+// Volar camelizes it, quoted as written otherwise.
+func (c *templateCodegenCtx) writeComponentPropName(name string) {
+	if shouldCamelizeComponentProp(name) {
+		camelize(name, &c.serviceText)
+	} else if needsQuoting(name) {
+		c.serviceText.WriteString("'")
+		c.serviceText.WriteString(name)
+		c.serviceText.WriteString("'")
+	} else {
+		c.serviceText.WriteString(name)
+	}
+}
+
 func (c *templateCodegenCtx) generateSingleProp(prop *vue_ast.Node, elem *vue_ast.ElementNode, isComponent bool) {
 	switch prop.Kind {
 	case vue_ast.KindAttribute:
@@ -1494,8 +1534,9 @@ func (c *templateCodegenCtx) generateSingleProp(prop *vue_ast.Node, elem *vue_as
 		}
 		propNameStart := c.serviceText.Len()
 		if isComponent {
-			// Component props: always camelize (model-value → modelValue)
-			camelize(attr.Name, &c.serviceText)
+			// Component props: camelized like Volar (model-value → modelValue,
+			// but aria-* stays as written)
+			c.writeComponentPropName(attr.Name)
 		} else if needsQuoting(attr.Name) {
 			c.serviceText.WriteString("'")
 			c.serviceText.WriteString(attr.Name)
@@ -1568,8 +1609,9 @@ func (c *templateCodegenCtx) generateSingleProp(prop *vue_ast.Node, elem *vue_as
 		propNameStart := c.serviceText.Len()
 		if isBind {
 			if isComponent {
-				// Component props: always camelize (model-value → modelValue)
-				camelize(dir.Arg, &c.serviceText)
+				// Component props: camelized like Volar (model-value → modelValue,
+				// but aria-* stays as written)
+				c.writeComponentPropName(dir.Arg)
 			} else if needsQuoting(dir.Arg) {
 				c.serviceText.WriteString("'")
 				c.serviceText.WriteString(dir.Arg)

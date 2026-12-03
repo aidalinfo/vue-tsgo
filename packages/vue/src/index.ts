@@ -1,6 +1,7 @@
 import { createVolarPlugin } from '@golar/volar'
 import * as bundledCore from '@vue/language-core'
 import bundledCorePkg from '@vue/language-core/package.json' with { type: 'json' }
+import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
@@ -79,12 +80,33 @@ function quietInWorkers<T>(fn: () => T): T {
 	}
 }
 
+// @vue/language-core 2.x writes the Vue global types to
+// node_modules/.vue-global-types/ each time it reads the tsconfig, i.e. once
+// per thread (and per recycled codegen worker), while tsgo may be reading that
+// file. Rewrite it only when its content changes, and atomically, so tsgo
+// never sees it truncated and its mtime stays put between runs.
+const configHost: typeof ts.sys = {
+	...ts.sys,
+	writeFile(fileName, data, writeByteOrderMark) {
+		if (ts.sys.readFile(fileName) === data) {
+			return
+		}
+		// ts.sys.writeFile does not create directories: without this, a missing
+		// .vue-global-types/ makes language-core fall back to appending the
+		// global types to whichever SFC each worker happens to generate first.
+		fs.mkdirSync(path.dirname(fileName), { recursive: true })
+		const tmp = `${fileName}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`
+		ts.sys.writeFile(tmp, data, writeByteOrderMark)
+		fs.renameSync(tmp, fileName)
+	},
+}
+
 let parsed: ReturnType<LanguageCore['createParsedCommandLine']>
 try {
 	parsed = quietInWorkers(() =>
 		ts.sys.fileExists(configPath)
-			? core.createParsedCommandLine(ts, ts.sys, configPath)
-			: core.createParsedCommandLineByJson(ts, ts.sys, projectDir, {})
+			? core.createParsedCommandLine(ts, configHost, configPath)
+			: core.createParsedCommandLineByJson(ts, configHost, projectDir, {})
 	)
 } catch (err) {
 	fail(`cannot read ${configPath}: ${(err as Error).message}`)

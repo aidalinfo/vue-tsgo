@@ -194,3 +194,27 @@ func TestRequiredDefineModelProps(t *testing.T) {
 		}
 	})
 }
+
+// `aria-*` attributes are not camelized on components, like Volar
+// (vueCompilerOptions.htmlAttributes defaults to ['aria-*']): `aria-label`
+// is a fallthrough attribute, not the `ariaLabel` prop. Before the fix the Go
+// codegen camelized it, so a component declaring `ariaLabel` got a spurious
+// type error here (and a missing required `ariaLabel` went unreported).
+func TestComponentAriaAttributesNotCamelized(t *testing.T) {
+	runFourslashTest(t, `// @filename: file.vue
+// @strict: true
+<script setup lang="ts">
+	import CompFoo from './file-foo.vue'
+</script>
+
+<template>
+	<CompFoo aria-label="x" :aria-describedby="'y'" />
+</template>
+
+// @filename: file-foo.vue
+<script setup lang="ts">
+	defineProps<{ ariaLabel?: number; ariaDescribedby?: number }>()
+</script>`, func(t *testing.T, f *fourslash.FourslashTest, version vueVersion) {
+		f.VerifyNonSuggestionDiagnostics(t, []*lsproto.Diagnostic{})
+	})
+}
