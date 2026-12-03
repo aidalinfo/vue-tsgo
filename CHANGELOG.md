@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.7] - 2026-12-03
+
+### 🐛 Bug Fixes
+
+- **Errors on kebab-case props point at the prop name** — Volar maps a
+  camelized prop (`:quick-links` checked as `quickLinks`) through one mapping
+  with several offsets. They were flattened, so an error fell back on the
+  boundary mapping and pointed at the `:`. The plugin now sends which mappings
+  belong together and tsgo translates them as Volar does.
+- **`-b` builds one project at a time by default** — like `tsc -b`. tsgo built
+  the referenced projects in parallel: "excessively deep" errors (TS2589)
+  changed from run to run, and memory grew with the number of projects
+  (Nuxt 4: app, server, shared, node; 7.5 GiB instead of 5.2 GiB on Pulse
+  Chat). Pass `--builders <n>` to build in parallel again.
+
 ## [0.3.6] - 2026-12-03
 
 ### 🐛 Bug Fixes
