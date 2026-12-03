@@ -483,3 +483,21 @@ func assertRangesSet(t *testing.T, got []MappedRange, want [][2]uint32) {
 func intPtr(value int) *int {
 	return &value
 }
+
+// When several mappings match, the first one (in mapping order, as in Volar)
+// must win on every run: a Go map here made a template error's column vary
+// between runs.
+func TestSourceMapRangeOrderIsDeterministic(t *testing.T) {
+	t.Parallel()
+	mappings := []Mapping{
+		{SourceOffset: 47, ServiceOffset: 100, SourceLength: 5, ServiceLength: 5},
+		{SourceOffset: 48, ServiceOffset: 100, SourceLength: 5, ServiceLength: 5},
+		{SourceOffset: 90, ServiceOffset: 100, SourceLength: 5, ServiceLength: 5},
+	}
+	for range 200 {
+		ranges := NewSourceMap(mappings).ToSourceRange(100, 105, true)
+		if len(ranges) == 0 || ranges[0].MappedStart != 47 {
+			t.Fatalf("first range = %+v, want start 47", ranges)
+		}
+	}
+}

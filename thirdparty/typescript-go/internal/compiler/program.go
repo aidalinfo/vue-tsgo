@@ -504,8 +504,11 @@ func (p *Program) GetSemanticDiagnostics(ctx context.Context, sourceFile *ast.So
 	return p.collectDiagnostics(ctx, sourceFile, true /*concurrent*/, p.getSemanticDiagnosticsForFile)
 }
 
+// GetSemanticDiagnosticsWithoutNoEmitFiltering is the incremental program's
+// cache: Golar files keep their generated-code positions here and are mapped
+// to their source when read from the cache (and from .tsbuildinfo).
 func (p *Program) GetSemanticDiagnosticsWithoutNoEmitFiltering(ctx context.Context, sourceFiles []*ast.SourceFile) map[*ast.SourceFile][]*ast.Diagnostic {
-	diagnostics := p.collectDiagnosticsFromFiles(ctx, sourceFiles, true /*concurrent*/, p.getBindAndCheckDiagnosticsForFile)
+	diagnostics := p.collectDiagnosticsFromFiles(ctx, sourceFiles, true /*concurrent*/, p.getUnmappedBindAndCheckDiagnosticsForFile)
 	result := make(map[*ast.SourceFile][]*ast.Diagnostic, len(sourceFiles))
 	for i, diags := range diagnostics {
 		result[sourceFiles[i]] = SortAndDeduplicateDiagnostics(diags)
@@ -1126,6 +1129,16 @@ func (p *Program) getSemanticDiagnosticsForFile(ctx context.Context, sourceFile 
 // getBindAndCheckDiagnosticsForFile gets semantic diagnostics for a single file,
 // including bind diagnostics, checker diagnostics, and handling of @ts-ignore/@ts-expect-error directives.
 func (p *Program) getBindAndCheckDiagnosticsForFile(ctx context.Context, sourceFile *ast.SourceFile) []*ast.Diagnostic {
+	return p.bindAndCheckDiagnosticsForFile(ctx, sourceFile, true /*mapToSource*/)
+}
+
+// getUnmappedBindAndCheckDiagnosticsForFile leaves the diagnostics of Golar
+// files at their generated-code positions.
+func (p *Program) getUnmappedBindAndCheckDiagnosticsForFile(ctx context.Context, sourceFile *ast.SourceFile) []*ast.Diagnostic {
+	return p.bindAndCheckDiagnosticsForFile(ctx, sourceFile, false /*mapToSource*/)
+}
+
+func (p *Program) bindAndCheckDiagnosticsForFile(ctx context.Context, sourceFile *ast.SourceFile, mapToSource bool) []*ast.Diagnostic {
 	compilerOptions := p.Options()
 	if p.SkipTypeChecking(sourceFile, false) {
 		return nil
@@ -1144,7 +1157,7 @@ func (p *Program) getBindAndCheckDiagnosticsForFile(ctx context.Context, sourceF
 
 	isPlainJS := ast.IsPlainJSFile(sourceFile, compilerOptions.CheckJs)
 	if isPlainJS {
-		if sourceFile.WrapSemanticDiagnostics != nil {
+		if mapToSource && sourceFile.WrapSemanticDiagnostics != nil {
 			diags = sourceFile.WrapSemanticDiagnostics(diags)
 		}
 		return core.Filter(diags, func(d *ast.Diagnostic) bool {
@@ -1166,7 +1179,7 @@ func (p *Program) getBindAndCheckDiagnosticsForFile(ctx context.Context, sourceF
 			filtered = append(filtered, ast.NewDiagnostic(sourceFile, directive.Loc, diagnostics.Unused_ts_expect_error_directive))
 		}
 	}
-	if sourceFile.WrapSemanticDiagnostics != nil {
+	if mapToSource && sourceFile.WrapSemanticDiagnostics != nil {
 		filtered = sourceFile.WrapSemanticDiagnostics(filtered)
 	}
 	return filtered

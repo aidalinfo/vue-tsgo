@@ -180,7 +180,10 @@ func (p *Program) getSemanticDiagnosticsOfFile(file *ast.SourceFile) []*ast.Diag
 	}
 	diags := cachedDiagnostics.getDiagnostics(p.program, file)
 	if file.WrapDiagnostics != nil {
-		diags = file.WrapDiagnostics(diags)
+		// The cache holds generated-code positions (see
+		// GetSemanticDiagnosticsWithoutNoEmitFiltering): map copies, so that
+		// the cache is never mapped twice.
+		diags = file.WrapDiagnostics(core.Map(diags, (*ast.Diagnostic).Clone))
 	}
 	return slices.Concat(
 		compiler.FilterNoEmitSemanticDiagnostics(diags, p.snapshot.options),
