@@ -12,10 +12,12 @@ vue-go-tsc par job Sève, et faut-il réécrire en Rust ?
 - **Ce qui marche, mesuré sur Pulse ERP** (même job, même machine) :
   `--codegen=go` −26 % de durée et −1 Gio de RSS ; `--checkers 2` −33 % de
   durée pour +850 Mio (§ 3).
-- **Le mode incrémental ne gagne rien aujourd'hui** : le code virtuel produit
-  par le codegen Volar varie d'un run à l'autre (§ 3). C'est le chantier le
-  plus rentable : corrigé, un petit changement ne revérifierait que les
-  fichiers touchés.
+- **Le mode incrémental marche depuis la 0.3.4** : un run à chaud du projet
+  `app` de pulse-erp passe de 13,5 s à **2,5 s** (Check time 11,1 s →
+  0,026 s, § 5). Avant, le programme changeait d'un run à l'autre : ce
+  n'était pas le code Vue généré, mais le dédoublonnage des copies pnpm de
+  vue-router par tsgo (peers non triés dans le Package ID). Reste à garder le
+  `.tsbuildinfo` d'un job Sève à l'autre.
 - **Lanceur corrigé** pour les jobs qui ne fixent pas `GOMAXPROCS` (§ 2).
 - **Fuite du codegen Volar corrigée** (§ 3) : le worker Node gardait chaque
   SFC généré (≈ 0,3 Mio par fichier). Avec `@vue/language-core` 3.x, chaque
@@ -220,12 +222,46 @@ compilation équivalent (fichiers virtuels, ajustement des diagnostics) et aura
 une version stable. D'ici là, remonter le sous-module vers TypeScript 7.1
 apporte les optimisations du checker Go sans rien changer à Golar.
 
-## 5. Leviers, par rapport gain / effort
+## 5. Incrémental : cause de la variance et mesure après correction
+
+Le diagnostic sur pulse-erp (tâches `t_mx79z7y9c9d3`, `t_mx7ac8kmocsn`,
+`t_mx7ay87vuib4`) a montré que :
+
+- le code Vue généré est identique octet pour octet d'un run à l'autre ;
+- le projet sans `.vue` (`.nuxt/tsconfig.server.json`) est stable ;
+- sur le projet `app`, même avec `--codegen=go`, des `.d.ts` de vue-router
+  entrent ou sortent du programme. La résolution est identique ; c'est le
+  **Package ID** qui varie : tsgo y suffixe les peers du paquet
+  (`5.2.0+vue@3.5.43+vite@8.2.4+…`) dans l'ordre d'une map Go. Les copies pnpm
+  qui ont les mêmes peers fusionnaient donc tantôt, tantôt non. Comme
+  vue-router augmente le module `vue` (portée globale), chaque variation
+  faisait revérifier tout le programme.
+
+Correctif (0.3.4) : les peers sont triés, comme l'a déjà fait l'upstream
+typescript-go (`internal/module/resolver.go`, test
+`TestPackageIdPeerDependenciesAreSorted`).
+
+Mesure avec la 0.3.4 (job `j_mx7dzohopn80`, `--checkers 2 --codegen=go`,
+`GOMAXPROCS=4 GOLAR_PLUGIN_WORKERS=1 GOMEMLIMIT=6GiB`) :
+
+| | Files | Lines | Check | Total |
+|---|---|---|---|---|
+| run 1 | 5 980 | 2 983 862 | 10,98 s | 13,16 s |
+| run 2 | 5 980 | 2 983 862 | 11,44 s | 13,70 s |
+| `--incremental`, froid | 5 980 | 2 983 862 | 11,08 s | 13,47 s |
+| `--incremental`, chaud | 5 980 | 2 983 862 | **0,026 s** | **2,49 s** |
+
+`--explainFiles` donne la même liste de fichiers vue-router sur 3 runs. Pour
+en profiter en CI, le job de typecheck doit retrouver le `.tsbuildinfo` du run
+précédent : à prévoir côté projet (fichier produit déclaré ou cache Sève), en
+gardant le run complet sur la branche principale.
+
+## 6. Leviers, par rapport gain / effort
 
 | # | Levier | Effet mesuré ou attendu | Où |
 |---|---|---|---|
 | 1 | **Fait** : lanceur sans échantillon d'inactivité dans un cgroup, quota `cpu.max` appliqué | jobs sans `GOMAXPROCS` fixé : plus de run mono-cœur sur un runner chargé | lanceur |
-| 2 | Rendre le code virtuel Volar déterministe, puis garder le `.tsbuildinfo` entre runs | sur un petit changement, seuls les fichiers touchés et leurs dépendants sont revérifiés | plugin Volar / Golar, puis CI |
+| 2 | **Fait (0.3.4)** : programme déterministe ; reste à garder le `.tsbuildinfo` entre jobs | run à chaud 13,5 → 2,5 s sur pulse-erp (mesuré) | CI du projet / Sève |
 | 3 | `--codegen=go` dans la CI, une fois la parité vérifiée sur les cas d'erreur | −1 Gio de RSS, −26 % de durée (mesuré) | `internal/vue/codegen` + CI |
 | 4 | `--checkers 2` : tient désormais sous 8 Gio avec le codegen recyclé (≈ 6,25 Gio attendus) | −33 % de durée, +850 Mio (mesuré) | CI du projet |
 | 5 | Remonter typescript-go (TypeScript 7.1) | gains du checker Go, sans code Golar | sous-module + patch |
