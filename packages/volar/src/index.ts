@@ -167,13 +167,17 @@ export function createVolarPlugin(opts: CreateVolarPluginOptions) {
 					serviceOffsetsUtf8.set(offset, currentUtf8Pos += Buffer.byteLength(serviceText.slice(sortedServiceOffsets[i-1] ?? 0, offset)))
 				}
 
-				// One suppression mask per emitted mapping, in the same order.
+				// One suppression mask and one group id per emitted mapping, in the
+				// same order. A Volar mapping with several offsets (`__combineToken`)
+				// is emitted as one mapping per offset, all with its group id.
 				const mappingSuppressedCodes: number[] = []
+				const mappingGroups: number[] = []
 				const mappings = verificationMappings
-					.flatMap((m): Mapping[] => {
+					.flatMap((m, group): Mapping[] => {
 						const mask = suppressionMask(m.data.verification)
 						for (let i = 0; i < m.sourceOffsets.length; i++) {
 							mappingSuppressedCodes.push(mask)
+							mappingGroups.push(group)
 						}
 						return m.sourceOffsets.map((sourceOffset, i) => {
 							const generatedOffset = m.generatedOffsets[i]!
@@ -204,6 +208,7 @@ export function createVolarPlugin(opts: CreateVolarPluginOptions) {
 					scriptKind: tsScriptKindToGolar(serviceScript?.scriptKind),
 					mappings,
 					mappingSuppressedCodes,
+					mappingGroups,
 				}
 	}
 }

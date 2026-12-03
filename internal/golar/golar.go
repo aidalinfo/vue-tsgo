@@ -291,7 +291,7 @@ func parseFile(fs vfs.FS, opts ast.SourceFileParseOptions, sourceText string, sc
 		if resp.SourceMap != "" {
 			langData.sourceMap = mapping.NewSourceMap(sourceMapToMapping(resp.SourceMap, sourceText, resp.ServiceText))
 		} else {
-			langData.sourceMap = mapping.NewSourceMap(resp.Mappings)
+			langData.sourceMap = mapping.NewSourceMapWithGroups(resp.Mappings, resp.MappingGroups)
 			langData.ignoreDirectives = resp.IgnoreMappings
 			langData.mappingSuppressed = resp.MappingSuppressedCodes
 		}

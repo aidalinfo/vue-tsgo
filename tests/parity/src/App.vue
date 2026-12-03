@@ -43,4 +43,7 @@ const wrong: number = 'not a number'
   <!-- The generated `modelValue` is longer than `v-model`: the error spans the
        whole generated name and must still map back to the attribute. -->
   <PageSize v-model="pageSize" />
+  <!-- A kebab-case prop is checked camelized: the error must point at the
+       prop name, not at the `:` (Volar maps the pieces as one mapping). -->
+  <NumberField :model-value="true" label="Bad" />
 </template>

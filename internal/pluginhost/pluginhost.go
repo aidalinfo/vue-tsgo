@@ -119,6 +119,9 @@ type CreateServiceCodeResponse struct {
 	// Optional trailing section (absent from older plugins): one bitmask of
 	// suppressed diagnostic codes per mapping, see mapping.ShouldReportCodes.
 	MappingSuppressedCodes []uint8
+	// Optional trailing section: one group id per mapping; mappings sharing an
+	// id are the offsets of a single language-tool mapping.
+	MappingGroups []uint32
 }
 
 func (p *Plugin) CreateServiceCode(fileName string, sourceText string) <-chan CreateServiceCodeResponse {
@@ -179,6 +182,16 @@ func (p *Plugin) CreateServiceCode(fileName string, sourceText string) <-chan Cr
 				count := binary.LittleEndian.Uint32(payload[offset:])
 				offset += 4
 				response.MappingSuppressedCodes = append([]uint8(nil), payload[offset:offset+count]...)
+				offset += count
+			}
+			if int(offset)+4 <= len(payload) {
+				count := binary.LittleEndian.Uint32(payload[offset:])
+				offset += 4
+				response.MappingGroups = make([]uint32, count)
+				for i := range response.MappingGroups {
+					response.MappingGroups[i] = binary.LittleEndian.Uint32(payload[offset:])
+					offset += 4
+				}
 			}
 		}
 

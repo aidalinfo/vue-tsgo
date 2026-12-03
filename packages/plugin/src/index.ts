@@ -47,6 +47,10 @@ export type ServiceCode = {
 	// Per-mapping bitmask of diagnostic codes the mapping must not report
 	// (Volar's `verification.shouldReport`); aligned with `mappings`.
 	mappingSuppressedCodes?: number[] | undefined
+	// Per-mapping id of the language-tool mapping it comes from; aligned with
+	// `mappings`. Mappings sharing an id are the offsets of a single Volar
+	// mapping (translated together, see the Go SourceMap).
+	mappingGroups?: number[] | undefined
 })
 
 export type Promisable<T> = T | Promise<T>
@@ -217,8 +221,9 @@ export function createPlugin(opts: CreatePluginOptions) {
 						const mappingsLen = serviceCode.mappings.length * (4 * 4)
 						const ignoreMappingsLen = (serviceCode.ignoreMappings?.length ?? 0) * 8
 						const suppressedCodesLen = serviceCode.mappingSuppressedCodes?.length ?? 0
+						const groupsLen = (serviceCode.mappingGroups?.length ?? 0) * 4
 
-						const sendBuffer = prepareSendBuffer(MSG_KIND.CREATE_SERVICE_CODE_RESPONSE, 8 + 1 + 1 + 4 + serviceTextLen + 4 + mappingsLen + 4 + ignoreMappingsLen + 4 + suppressedCodesLen)
+						const sendBuffer = prepareSendBuffer(MSG_KIND.CREATE_SERVICE_CODE_RESPONSE, 8 + 1 + 1 + 4 + serviceTextLen + 4 + mappingsLen + 4 + ignoreMappingsLen + 4 + suppressedCodesLen + 4 + groupsLen)
 
 						offset = HEADER_SIZE
 						offset = sendBuffer.writeBigUInt64LE(reqId, offset)
@@ -243,6 +248,11 @@ export function createPlugin(opts: CreatePluginOptions) {
 						offset = sendBuffer.writeUInt32LE(suppressedCodesLen, offset)
 						for (const mask of serviceCode.mappingSuppressedCodes ?? []) {
 							offset = sendBuffer.writeUInt8(mask, offset)
+						}
+
+						offset = sendBuffer.writeUInt32LE(serviceCode.mappingGroups?.length ?? 0, offset)
+						for (const group of serviceCode.mappingGroups ?? []) {
+							offset = sendBuffer.writeUInt32LE(group, offset)
 						}
 
 						// A copy with its own ArrayBuffer (never Buffer's shared pool), so it

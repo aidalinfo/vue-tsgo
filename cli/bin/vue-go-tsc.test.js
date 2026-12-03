@@ -8,6 +8,7 @@ const path = require('node:path');
 const {
   parseCodegenArgs,
   resolveProjectConfig,
+  withBuildDefaults,
   computeCodegenWorkers,
   computeGoMaxProcs,
   computeGoMemLimit,
@@ -374,4 +375,11 @@ test('shouldSampleIdleCpus samples only outside a CI job cgroup', () => {
   // Without the sample, a job on an 8-core runner keeps half of the cores
   // instead of falling to one whenever another job is running.
   assert.strictEqual(computeGoMaxProcs(8, 1, undefined), 4);
+});
+
+test('withBuildDefaults builds one project at a time unless --builders is given', () => {
+  assert.deepStrictEqual(withBuildDefaults(['-b', '--noEmit']), ['-b', '--noEmit', '--builders', '1']);
+  assert.deepStrictEqual(withBuildDefaults(['--build', 'tsconfig.json']), ['--build', 'tsconfig.json', '--builders', '1']);
+  assert.deepStrictEqual(withBuildDefaults(['-b', '--builders', '4']), ['-b', '--builders', '4']);
+  assert.deepStrictEqual(withBuildDefaults(['--noEmit', '-p', 'tsconfig.json']), ['--noEmit', '-p', 'tsconfig.json']);
 });

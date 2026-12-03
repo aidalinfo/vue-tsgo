@@ -29,7 +29,13 @@ type MappingMemo struct {
 }
 
 type SourceMap struct {
-	Mappings               []Mapping
+	Mappings []Mapping
+	// The other offsets of a Volar mapping that has several (`__combineToken`:
+	// a prop name camelized piece by piece, the boundaries of a construct),
+	// flattened into consecutive Mappings. Volar translates an offset through
+	// the first of a mapping's offsets that contains it, and maps a range when
+	// its start and end both translate through the same mapping.
+	groups                 map[*Mapping][]*Mapping
 	sourceCodeOffsetsMemo  *MappingMemo
 	serviceCodeOffsetsMemo *MappingMemo
 }
@@ -48,6 +54,58 @@ type MappedRange struct {
 
 func NewSourceMap(mappings []Mapping) *SourceMap {
 	return &SourceMap{Mappings: mappings}
+}
+
+// NewSourceMapWithGroups is NewSourceMap where the mappings sharing a group id
+// (one per mapping, ids of consecutive mappings) are the offsets of a single
+// Volar mapping. A nil or misaligned groups slice means no groups.
+func NewSourceMapWithGroups(mappings []Mapping, groups []uint32) *SourceMap {
+	m := NewSourceMap(mappings)
+	if len(groups) != len(mappings) {
+		return m
+	}
+	for i := 0; i < len(mappings); {
+		j := i + 1
+		for j < len(mappings) && groups[j] == groups[i] {
+			j++
+		}
+		if j-i > 1 {
+			if m.groups == nil {
+				m.groups = make(map[*Mapping][]*Mapping)
+			}
+			members := make([]*Mapping, 0, j-i)
+			for k := i; k < j; k++ {
+				members = append(members, &m.Mappings[k])
+			}
+			for _, member := range members {
+				m.groups[member] = members
+			}
+		}
+		i = j
+	}
+	return m
+}
+
+// translate maps offset through `mapping`, or through the first offset of its
+// Volar mapping that contains it, and returns the Mapping used.
+func (m *SourceMap) translate(offset uint32, mapping *Mapping, fromRange CodeRangeKey) (uint32, *Mapping, bool) {
+	toRange := otherRangeKey(fromRange)
+	members, ok := m.groups[mapping]
+	if !ok {
+		members = []*Mapping{mapping}
+	}
+	for _, member := range members {
+		if mapped, ok := TranslateOffset(
+			offset,
+			getOffset(member, fromRange),
+			getOffset(member, toRange),
+			getLength(member, fromRange),
+			getLength(member, toRange),
+		); ok {
+			return mapped, member, true
+		}
+	}
+	return 0, nil, false
 }
 
 func (m *SourceMap) ToSourceRange(
@@ -85,25 +143,22 @@ func (m *SourceMap) findMatchingOffsets(
 
 	start, end, _ := BinarySearch(memo.offsets, offset)
 	skip := collections.NewSetWithSizeHint[*Mapping](len(memo.mappings))
-	toRange := otherRangeKey(fromRange)
 	results := make([]MappedLocation, 0)
 
 	for i := start; i <= end; i++ {
 		for _, mapping := range memo.mappings[i] {
-			if !skip.AddIfAbsent(mapping) {
+			// A Volar mapping is tried once, whichever of its offsets is met.
+			key := mapping
+			if members, ok := m.groups[mapping]; ok {
+				key = members[0]
+			}
+			if !skip.AddIfAbsent(key) {
 				continue
 			}
-			mapped, ok := TranslateOffset(
-				offset,
-				getOffset(mapping, fromRange),
-				getOffset(mapping, toRange),
-				getLength(mapping, fromRange),
-				getLength(mapping, toRange),
-			)
-			if ok {
+			if mapped, member, ok := m.translate(offset, key, fromRange); ok {
 				results = append(results, MappedLocation{
 					Offset:  mapped,
-					Mapping: mapping,
+					Mapping: member,
 				})
 			}
 		}
@@ -118,7 +173,6 @@ func (m *SourceMap) findMatchingStartEnd(
 	fallbackToAnyMatch bool,
 	fromRange CodeRangeKey,
 ) []MappedRange {
-	toRange := otherRangeKey(fromRange)
 	mappedStarts := make([]MappedLocation, 0)
 	results := make([]MappedRange, 0)
 	hadMatch := false
@@ -126,20 +180,14 @@ func (m *SourceMap) findMatchingStartEnd(
 	for _, mappedStart := range m.findMatchingOffsets(start, fromRange) {
 		mappedStarts = append(mappedStarts, mappedStart)
 		mapping := mappedStart.Mapping
-		mappedEnd, ok := TranslateOffset(
-			end,
-			getOffset(mapping, fromRange),
-			getOffset(mapping, toRange),
-			getLength(mapping, fromRange),
-			getLength(mapping, toRange),
-		)
+		mappedEnd, endMapping, ok := m.translate(end, mapping, fromRange)
 		if ok {
 			hadMatch = true
 			results = append(results, MappedRange{
 				MappedStart:  mappedStart.Offset,
 				MappedEnd:    mappedEnd,
 				StartMapping: mapping,
-				EndMapping:   mapping,
+				EndMapping:   endMapping,
 			})
 		}
 	}

@@ -501,3 +501,29 @@ func TestSourceMapRangeOrderIsDeterministic(t *testing.T) {
 		}
 	}
 }
+
+// Volar maps `:quick-links` to `quickLinks` through one mapping with several
+// offsets (the camelized pieces), next to a boundary mapping whose points
+// start at the `:`. An error on `quickLinks` must map through the camelized
+// mapping, which holds both its start and its end, as in Volar.
+func TestSourceMapGroupedOffsetsMapTogether(t *testing.T) {
+	t.Parallel()
+	mappings := []Mapping{
+		// Boundary of the whole prop: zero-length points at `:` and after the value.
+		{SourceOffset: 47, ServiceOffset: 100, SourceLength: 0, ServiceLength: 0},
+		{SourceOffset: 72, ServiceOffset: 130, SourceLength: 0, ServiceLength: 0},
+		// `quick` -> `quick`, `-links` -> `Links`.
+		{SourceOffset: 48, ServiceOffset: 100, SourceLength: 5, ServiceLength: 5},
+		{SourceOffset: 53, ServiceOffset: 105, SourceLength: 6, ServiceLength: 5},
+	}
+	groups := []uint32{0, 0, 1, 1}
+	ranges := NewSourceMapWithGroups(mappings, groups).ToSourceRange(100, 110, true)
+	if len(ranges) == 0 || ranges[0].MappedStart != 48 || ranges[0].MappedEnd != 58 {
+		t.Fatalf("first range = %+v, want [48, 58]", ranges)
+	}
+	// Without groups the pieces are separate mappings: the boundary point wins.
+	ranges = NewSourceMap(mappings).ToSourceRange(100, 110, true)
+	if len(ranges) == 0 || ranges[0].MappedStart != 47 {
+		t.Fatalf("ungrouped first range = %+v, want start 47", ranges)
+	}
+}

@@ -190,6 +190,16 @@ function resolveProjectConfig(args, cwd, isDirectory = (p) => fs.statSync(p).isD
   return dir ? join(resolved, 'tsconfig.json') : resolved;
 }
 
+// Build mode builds the referenced projects one at a time, like tsc -b,
+// unless --builders is given. tsgo builds them in parallel by default, and the
+// projects then share state: "excessively deep" errors (TS2589) changed from
+// run to run and differed from vue-tsc (Nuxt 4: app, server, shared, node).
+function withBuildDefaults(args) {
+  const build = args.some((arg) => arg === '-b' || arg === '--build');
+  const builders = args.some((arg) => arg === '--builders' || arg.startsWith('--builders='));
+  return build && !builders ? [...args, '--builders', '1'] : args;
+}
+
 // Number of Volar codegen worker threads: half the Go cores (codegen overlaps
 // with tsgo's own parsing), at most MAX_CODEGEN_WORKERS, fewer when free RAM is
 // short (a worker must not take more than 1/8 of the available memory).
@@ -568,7 +578,7 @@ async function main() {
   }
 
   // Forward the remaining arguments to the binary
-  const child = spawn(BIN_PATH, args, {
+  const child = spawn(BIN_PATH, withBuildDefaults(args), {
     stdio: 'inherit',
     shell: false,
     env,
@@ -613,6 +623,7 @@ if (require.main === module) {
 module.exports = {
   parseCodegenArgs,
   resolveProjectConfig,
+  withBuildDefaults,
   computeCodegenWorkers,
   computeGoMaxProcs,
   computeGoMemLimit,
