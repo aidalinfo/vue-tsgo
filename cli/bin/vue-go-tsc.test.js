@@ -9,6 +9,7 @@ const {
   parseCodegenArgs,
   resolveProjectConfig,
   withBuildDefaults,
+  withCheckerDefaults,
   computeCodegenWorkers,
   computeGoMaxProcs,
   computeGoMemLimit,
@@ -23,6 +24,7 @@ const {
   usableCpus,
   shouldSampleIdleCpus,
   GiB,
+  LOW_MEMORY_BUDGET,
   DEFAULT_MEM_FRACTION,
   MIN_MEM_LIMIT,
   AVAILABLE_MEM_FRACTION,
@@ -149,6 +151,12 @@ test('resolveEnv never overrides explicit GOMAXPROCS / GOMEMLIMIT', () => {
   assert.strictEqual(env.GOMEMLIMIT, '6GiB');
 });
 
+test('resolveEnv lowers GOGC unless GOGC or GOMEMLIMIT is set', () => {
+  assert.strictEqual(resolveEnv({}, machine).GOGC, '50');
+  assert.strictEqual(resolveEnv({ GOGC: '200' }, machine).GOGC, '200');
+  assert.strictEqual('GOGC' in resolveEnv({ GOMEMLIMIT: '6GiB' }, machine), false, 'an explicit ceiling is the user\'s GC tuning');
+});
+
 test('resolveEnv leaves values unset when resources are unknown', () => {
   const env = resolveEnv({}, { cpus: 0, totalMem: 0 });
   assert.strictEqual('GOMAXPROCS' in env, false);
@@ -227,24 +235,24 @@ test('resolveProjectConfig finds the checked tsconfig', () => {
   assert.strictEqual(resolveProjectConfig(['-b', '--noEmit'], '/app', isDir), '/app/tsconfig.json');
 });
 
-test('computeCodegenWorkers uses half the cores, capped, and fits the free memory', () => {
-  assert.strictEqual(computeCodegenWorkers(8, 32 * GiB), 4);
+test('computeCodegenWorkers uses half the cores, capped at 2, and fits the free memory', () => {
+  assert.strictEqual(computeCodegenWorkers(8, 32 * GiB), 2);
   assert.strictEqual(computeCodegenWorkers(4, 32 * GiB), 2);
   assert.strictEqual(computeCodegenWorkers(1, 32 * GiB), 1);
   assert.strictEqual(computeCodegenWorkers(8, 3 * GiB), 1, '1/8 of 3 GiB fits one 200 MB worker');
-  assert.strictEqual(computeCodegenWorkers(8, 0), 4, 'unknown free memory: cores only');
+  assert.strictEqual(computeCodegenWorkers(8, 0), 2, 'unknown free memory: cores only');
 });
 
 test('resolveEnv wires the Volar codegen and reserves its memory', () => {
   const volar = { pluginEntry: '/pkg/volar/plugin.mjs', nodePath: '/usr/bin/node', tsconfig: '/app/tsconfig.json' };
   const env = resolveEnv({}, { ...machine, codegen: 'volar', volar, availableMem: 8 * GiB });
   assert.strictEqual(env.GOLAR_PLUGIN, 'vue');
-  assert.strictEqual(env.GOLAR_PLUGIN_WORKERS, '4');
+  assert.strictEqual(env.GOLAR_PLUGIN_WORKERS, '2');
   assert.strictEqual(env.GOLAR_VUE_PLUGIN_ENTRY, volar.pluginEntry);
   assert.strictEqual(env.GOLAR_NODE, volar.nodePath);
   assert.strictEqual(env.GOLAR_VUE_TSCONFIG, volar.tsconfig);
   const goLimit = Number(resolveEnv({}, { ...machine, availableMem: 8 * GiB }).GOMEMLIMIT);
-  assert.strictEqual(Number(env.GOMEMLIMIT), goLimit - 200 * 1024 ** 2 * 5, 'base + 4 workers reserved');
+  assert.strictEqual(Number(env.GOMEMLIMIT), goLimit - 200 * 1024 ** 2 * 3, 'base + 2 workers reserved');
 });
 
 test('resolveEnv with the Go codegen never enables the plugin', () => {
@@ -322,7 +330,7 @@ test('formatBudget reports the resolved budget and what it came from', () => {
   const line = formatBudget({}, resolved, resources);
   assert.strictEqual(
     line,
-    `vue-go-tsc: GOMAXPROCS=1, GOMEMLIMIT=${(Number(resolved.GOMEMLIMIT) / GiB).toFixed(1)} GiB, codegen=volar, workers=1, ` +
+    `vue-go-tsc: GOMAXPROCS=1, GOMEMLIMIT=${(Number(resolved.GOMEMLIMIT) / GiB).toFixed(1)} GiB, GOGC=50, codegen=volar, workers=1, ` +
       'from 8 cores, 0.4 idle, 2 run(s), RAM 8.0 GiB (6.0 GiB available), cgroup limit 8.0 GiB'
   );
 });
@@ -331,7 +339,7 @@ test('formatBudget marks explicit values and keeps their syntax', () => {
   const env = { GOMAXPROCS: '4', GOMEMLIMIT: '5GiB' };
   const resources = { cpus: 16, totalMem: 32 * GiB, codegen: 'go' };
   const line = formatBudget(env, resolveEnv(env, resources), resources);
-  assert.ok(line.startsWith('vue-go-tsc: GOMAXPROCS=4 (set), GOMEMLIMIT=5GiB (set), codegen=go, from 16 cores, 1 run(s)'), line);
+  assert.ok(line.startsWith('vue-go-tsc: GOMAXPROCS=4 (set), GOMEMLIMIT=5GiB (set), GOGC=default, codegen=go, from 16 cores, 1 run(s)'), line);
   assert.ok(!line.includes('workers='), 'no workers without the Volar codegen');
   assert.ok(!line.includes('cgroup'), 'no cgroup limit reported when there is none');
 });
@@ -382,4 +390,15 @@ test('withBuildDefaults builds one project at a time unless --builders is given'
   assert.deepStrictEqual(withBuildDefaults(['--build', 'tsconfig.json']), ['--build', 'tsconfig.json', '--builders', '1']);
   assert.deepStrictEqual(withBuildDefaults(['-b', '--builders', '4']), ['-b', '--builders', '4']);
   assert.deepStrictEqual(withBuildDefaults(['--noEmit', '-p', 'tsconfig.json']), ['--noEmit', '-p', 'tsconfig.json']);
+});
+
+test('withCheckerDefaults uses 2 checkers under the low memory budget unless set', () => {
+  const low = 8 * GiB;
+  assert.ok(low < LOW_MEMORY_BUDGET);
+  assert.deepStrictEqual(withCheckerDefaults(['--noEmit'], low), ['--noEmit', '--checkers', '2']);
+  assert.deepStrictEqual(withCheckerDefaults(['--noEmit'], 16 * GiB), ['--noEmit']);
+  assert.deepStrictEqual(withCheckerDefaults(['--noEmit'], undefined), ['--noEmit'], 'unknown budget: tsgo default');
+  assert.deepStrictEqual(withCheckerDefaults(['--checkers', '4'], low), ['--checkers', '4']);
+  assert.deepStrictEqual(withCheckerDefaults(['--singleThreaded'], low), ['--singleThreaded']);
+  assert.deepStrictEqual(withCheckerDefaults(['--lsp', '--stdio'], low), ['--lsp', '--stdio']);
 });

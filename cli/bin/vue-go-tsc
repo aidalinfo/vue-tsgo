@@ -66,7 +66,22 @@ const DEFAULT_CODEGEN = 'volar';
 // out of the Go heap ceiling so both fit in the machine's budget.
 const VOLAR_BASE_MEM = 200 * 1024 ** 2;
 const VOLAR_WORKER_MEM = 200 * 1024 ** 2;
-const MAX_CODEGEN_WORKERS = 4;
+// One worker was as fast as three on a 400-component Nuxt app, even with an
+// empty codegen cache: tsgo's parsing, not the codegen, is the bottleneck.
+const MAX_CODEGEN_WORKERS = 2;
+
+// Go GC target used when neither GOGC nor GOMEMLIMIT is set. With Go's
+// default (100) tsgo's resident memory reached 1.5x its live heap; at 50 it
+// stays near 1.3x (0.3 to 0.6 GB less on a Nuxt app) for no measurable time.
+// GOMEMLIMIT cannot do this job: the live heap is not known in advance, and a
+// ceiling under it makes the GC run back to back.
+const DEFAULT_GOGC = '50';
+
+// tsgo type-checks with 4 checkers regardless of the cores, each holding
+// ~0.33 GB on a Nuxt app (live heap 3.2 GB with 4, 2.6 GB with 2). Under this
+// memory budget per run the launcher passes --checkers 2.
+const LOW_MEMORY_BUDGET = 10 * GiB;
+const LOW_MEMORY_CHECKERS = '2';
 
 // Compute GOMAXPROCS for one of `instances` concurrent runs on a machine with
 // `cpus` cores of which `idleCpus` are currently idle.
@@ -200,6 +215,19 @@ function withBuildDefaults(args) {
   return build && !builders ? [...args, '--builders', '1'] : args;
 }
 
+// Type-check with 2 checkers instead of tsgo's 4 when the memory budget of
+// this run (`memoryBudget`, bytes) is under LOW_MEMORY_BUDGET, unless the
+// checkers are set (--checkers, --singleThreaded). Not for the --lsp / --api
+// servers, which take their own arguments.
+function withCheckerDefaults(args, memoryBudget) {
+  if (args[0] === '--lsp' || args[0] === '--api') {
+    return args;
+  }
+  const set = args.some((arg) => arg === '--checkers' || arg.startsWith('--checkers=') || arg === '--singleThreaded');
+  const low = Number.isFinite(memoryBudget) && memoryBudget > 0 && memoryBudget < LOW_MEMORY_BUDGET;
+  return low && !set ? [...args, '--checkers', LOW_MEMORY_CHECKERS] : args;
+}
+
 // Number of Volar codegen worker threads: half the Go cores (codegen overlaps
 // with tsgo's own parsing), at most MAX_CODEGEN_WORKERS, fewer when free RAM is
 // short (a worker must not take more than 1/8 of the available memory).
@@ -221,7 +249,7 @@ function computeHardGoMemLimit(hardLimit, instances = 1) {
   return Math.floor((hardLimit * HARD_LIMIT_FRACTION) / n);
 }
 
-// Return a copy of `env` with GOMAXPROCS and GOMEMLIMIT defaulted from the
+// Return a copy of `env` with GOGC, GOMAXPROCS and GOMEMLIMIT defaulted from the
 // machine resources, what is currently free, and the number of concurrent
 // runs. Explicit values are always respected (never overridden). With the
 // Volar codegen, its Node processes get a share of the memory budget.
@@ -231,6 +259,9 @@ function computeHardGoMemLimit(hardLimit, instances = 1) {
 // happens to be free when the run starts.
 function resolveEnv(env, { cpus, totalMem, instances = 1, idleCpus, availableMem, hardLimit, codegen = 'go', volar }) {
   const out = { ...env };
+  if (!env.GOGC && !env.GOMEMLIMIT) {
+    out.GOGC = DEFAULT_GOGC;
+  }
   if (!out.GOMAXPROCS) {
     const procs = computeGoMaxProcs(cpus, instances, idleCpus);
     if (procs) {
@@ -283,6 +314,7 @@ function formatBudget(env, resolved, { cpus, idleCpus, instances = 1, totalMem, 
     `GOMAXPROCS=${resolved.GOMAXPROCS ?? 'default'}${origin('GOMAXPROCS')}`,
     // An explicit GOMEMLIMIT keeps its own syntax (e.g. `5GiB`).
     `GOMEMLIMIT=${env.GOMEMLIMIT || (resolved.GOMEMLIMIT ? gib(Number(resolved.GOMEMLIMIT)) : 'default')}${origin('GOMEMLIMIT')}`,
+    `GOGC=${resolved.GOGC ?? 'default'}${origin('GOGC')}`,
     `codegen=${codegen}`,
   ];
   if (codegen === 'volar') {
@@ -577,8 +609,10 @@ async function main() {
     console.error(formatBudget(process.env, env, resources));
   }
 
-  // Forward the remaining arguments to the binary
-  const child = spawn(BIN_PATH, withBuildDefaults(args), {
+  // Forward the remaining arguments to the binary. The memory budget of this
+  // run is its share of the RAM (or of the cgroup limit).
+  const memoryBudget = resources.totalMem / instances;
+  const child = spawn(BIN_PATH, withCheckerDefaults(withBuildDefaults(args), memoryBudget), {
     stdio: 'inherit',
     shell: false,
     env,
@@ -624,6 +658,7 @@ module.exports = {
   parseCodegenArgs,
   resolveProjectConfig,
   withBuildDefaults,
+  withCheckerDefaults,
   computeCodegenWorkers,
   computeGoMaxProcs,
   computeGoMemLimit,
@@ -638,6 +673,7 @@ module.exports = {
   usableCpus,
   shouldSampleIdleCpus,
   GiB,
+  LOW_MEMORY_BUDGET,
   DEFAULT_CPU_FRACTION,
   DEFAULT_MEM_FRACTION,
   SHARED_MEM_FRACTION,

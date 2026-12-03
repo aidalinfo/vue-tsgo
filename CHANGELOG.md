@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.8] - 2026-12-03
+
+### ⚡ Performance
+
+- **Less memory by default** — measured on Pulse Mobile (400 components), the
+  memory peak drops from 5.2-5.6 GB to 3.5-3.75 GB (vue-tsc: 4.4 GB on the
+  same machine), for about 25 % more time. Nearly all of it is tsgo's Go heap,
+  so the launcher now:
+  - sets `GOGC=50` when neither `GOGC` nor `GOMEMLIMIT` is set: the resident
+    memory stays near 1.3x the live heap instead of 1.5x;
+  - passes `--checkers 2` when the memory budget of the run (RAM or cgroup
+    limit, shared between concurrent runs) is under 10 GiB, unless
+    `--checkers` or `--singleThreaded` is given: each of tsgo's 4 default
+    checkers held ~0.33 GB;
+  - starts at most 2 Volar codegen workers (was 4): one was as fast as three.
+
 ## [0.3.7] - 2026-12-03
 
 ### 🐛 Bug Fixes
