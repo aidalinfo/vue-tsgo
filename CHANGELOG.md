@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.6] - 2026-12-03
+
+### 🐛 Bug Fixes
+
+- **`.vue` errors right in build (`-b`) and `--incremental` modes** — the
+  incremental program mapped the positions of `.vue` errors back to the source
+  a second time when reading its cache: errors were dropped or reported at
+  the wrong place (on Pulse Chat, which runs `-b`, 19 errors vue-tsc reports
+  were missing). The cache now keeps generated-code positions, mapped once
+  when reported; the parity check also runs `-b` and `--incremental`, cold
+  and warm.
+- **Same column on every run** — when several mappings matched an error, the
+  one used depended on Go map order; the first one now wins, as in Volar.
+- **`.tsbuildinfo` tied to the vue-go-tsc version** — the release binaries
+  report `7.0.0-dev+vue-go-tsc.<version>`, so a build info written by another
+  version is not reused.
+
 ## [0.3.5] - 2026-12-03
 
 ### 🐛 Bug Fixes
