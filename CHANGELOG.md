@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-03
+
+### 🐛 Bug Fixes
+
+- **Same program on every run (`--incremental` can reuse its state)** — the
+  package ID that deduplicates identical copies of a package listed its peer
+  dependencies in Go map order. With pnpm, which installs one copy per set of
+  peers, copies merged in some runs and not in others: on Pulse ERP, a
+  `vue-router` declaration file (which augments `vue`) entered or left the
+  program from one run to the next, so a warm `--incremental` run rechecked
+  every file. The peers are now sorted, as upstream typescript-go does.
+- **`aria-*` attributes are no longer camelized on components** (`--codegen=go`)
+  — like Volar (`vueCompilerOptions.htmlAttributes` defaults to `['aria-*']`),
+  `aria-label` is a fallthrough attribute, not the `ariaLabel` prop.
+- **`.vue-global-types` written once, atomically** — with vue-tsc 2.x,
+  `@vue/language-core` rewrote it each time a codegen thread started, while
+  tsgo could be reading it. It is now rewritten only when its content changes,
+  through a temporary file.
+
 ## [0.3.3] - 2026-12-03
 
 ### ⚡ Performance
