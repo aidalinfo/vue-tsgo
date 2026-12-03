@@ -6,6 +6,7 @@ import type ts from 'typescript'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import { isMainThread } from 'node:worker_threads'
 
 type Promisable<T> = T | Promise<T>
 
@@ -14,6 +15,13 @@ type Promisable<T> = T | Promise<T>
 // of a worker start-up every 500 files (each start-up reloads TypeScript,
 // @vue/language-core and the tsconfig).
 const WORKER_MAX_TASKS_WITHOUT_DISPOSE = 500
+
+// Cache entries unused for this long are deleted when a run starts. A hit
+// refreshes the entry's mtime (at most once a day), so the entries of the
+// files a project still has stay; those of old file contents go away, and a
+// cache kept between CI jobs does not grow forever.
+const CACHE_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000
+const CACHE_TOUCH_MS = 24 * 60 * 60 * 1000
 
 // Every diagnostic code a `@vue/language-core` `verification.shouldReport`
 // filters (2.2.x and 3.x): unknown props (2353/2561), unused locals (6133),
@@ -43,31 +51,67 @@ export type CreateVolarPluginOptions = {
 	languagePlugins: LanguagePlugin<string>[]
 	// On-disk cache of generated service code. `key` must identify everything
 	// the codegen output depends on besides the file (Volar version, options).
-	cache?: { dir: string, key: string } | undefined
+	// File names are keyed relative to `root`, so a checkout at another path
+	// (each CI job has its own) reuses the cache; an output that mentions
+	// `root` is not cached.
+	cache?: { dir: string, key: string, root: string } | undefined
 }
 
 type ServiceCodeResult = Awaited<ReturnType<Parameters<typeof createPlugin>[0]['createServiceCode']>>
 
 function readCache(file: string): ServiceCodeResult | undefined {
 	try {
-		return JSON.parse(fs.readFileSync(file, 'utf8'))
+		const result = JSON.parse(fs.readFileSync(file, 'utf8'))
+		const now = Date.now()
+		if (now - fs.statSync(file).mtimeMs > CACHE_TOUCH_MS) {
+			fs.utimesSync(file, now / 1000, now / 1000)
+		}
+		return result
 	} catch {
 		return undefined
 	}
 }
 
-function writeCache(file: string, result: ServiceCodeResult) {
+function writeCache(file: string, result: ServiceCodeResult, root: string) {
 	try {
+		const json = JSON.stringify(result)
+		if (json.includes(JSON.stringify(root).slice(1, -1))) {
+			return
+		}
 		fs.mkdirSync(path.dirname(file), { recursive: true })
 		const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`
-		fs.writeFileSync(tmp, JSON.stringify(result))
+		fs.writeFileSync(tmp, json)
 		fs.renameSync(tmp, file)
 	} catch {
 		// the cache is an optimization only
 	}
 }
 
+// Delete the entries unused for CACHE_MAX_AGE_MS, and temporary files left
+// by an interrupted run. In the background: the run never waits for it.
+async function pruneCache(dir: string) {
+	const now = Date.now()
+	try {
+		for (const name of await fs.promises.readdir(dir)) {
+			const file = path.join(dir, name)
+			try {
+				const { mtimeMs } = await fs.promises.stat(file)
+				if (now - mtimeMs > (name.endsWith('.tmp') ? CACHE_TOUCH_MS : CACHE_MAX_AGE_MS)) {
+					await fs.promises.unlink(file)
+				}
+			} catch {
+				// removed meanwhile by a concurrent run
+			}
+		}
+	} catch {
+		// no cache yet
+	}
+}
+
 export function createVolarPlugin(opts: CreateVolarPluginOptions) {
+	if (opts.cache && isMainThread) {
+		void pruneCache(opts.cache.dir)
+	}
 	createPlugin({
 		filename: opts.filename,
 		extraExtensions: opts.languagePlugins.flatMap(p => p.typescript?.extraFileExtensions?.map(e => `.${e.extension}`) ?? []),
@@ -77,7 +121,7 @@ export function createVolarPlugin(opts: CreateVolarPluginOptions) {
 		maxTasksPerWorker: opts.languagePlugins.every(p => p.disposeVirtualCode != null) ? undefined : WORKER_MAX_TASKS_WITHOUT_DISPOSE,
 		async createServiceCode(fileName, sourceText) {
 			const cacheFile = opts.cache
-				? path.join(opts.cache.dir, createHash('sha256').update(opts.cache.key).update('\0').update(fileName).update('\0').update(sourceText).digest('hex') + '.json')
+				? path.join(opts.cache.dir, createHash('sha256').update(opts.cache.key).update('\0').update(path.relative(opts.cache.root, fileName)).update('\0').update(sourceText).digest('hex') + '.json')
 				: undefined
 			if (cacheFile) {
 				const cached = readCache(cacheFile)
@@ -87,7 +131,7 @@ export function createVolarPlugin(opts: CreateVolarPluginOptions) {
 			}
 			const result = generate(fileName, sourceText)
 			if (cacheFile) {
-				writeCache(cacheFile, result)
+				writeCache(cacheFile, result, opts.cache!.root)
 			}
 			return result
 		},

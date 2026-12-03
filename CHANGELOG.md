@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.10] - 2026-12-03
+
+### ⚡ Performance
+
+- **The Volar codegen cache can be kept between CI jobs** — its entries were
+  keyed by absolute paths, and each CI job checks the project out at its own
+  path, so a restored cache never matched. Keys are now relative to the
+  checkout root, and an output that mentions that root is never cached.
+  `GOLAR_VUE_CACHE_DIR` accepts a relative directory (e.g.
+  `node_modules/.cache/vue-codegen`). On Pulse ERP an empty cache costs 3 to
+  9 s of Parse time per typecheck.
+- **The cache no longer grows forever** — entries unused for 14 days are
+  deleted at the start of a run (in the background), as are temporary files
+  left by an interrupted run. A hit refreshes the entry's age.
+
 ## [0.3.9] - 2026-12-03
 
 ### 🐛 Bug Fixes

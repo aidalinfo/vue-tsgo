@@ -411,3 +411,8 @@ test('computeMemoryBudget shares the RAM and never exceeds what is available', (
   assert.strictEqual(computeMemoryBudget(16 * GiB, 1, 0), 16 * GiB, 'unknown free memory');
   assert.strictEqual(computeMemoryBudget(0), undefined);
 });
+
+test('resolveEnv resolves a relative codegen cache directory', () => {
+  const env = resolveEnv({ GOLAR_VUE_CACHE_DIR: 'node_modules/.cache/vue-codegen' }, { ...machine, codegen: 'volar' });
+  assert.strictEqual(env.GOLAR_VUE_CACHE_DIR, path.resolve('node_modules/.cache/vue-codegen'));
+});

@@ -60,6 +60,13 @@ its output in `~/.cache/vue-go-tsc/volar-codegen` (`GOLAR_VUE_CACHE=0` to
 disable). It needs `typescript` installed in the project. The type-checking
 itself is always tsgo.
 
+In CI, keep that cache between jobs: an empty cache costs ~9 s on a large
+Nuxt app (Parse 10.3 s → 2.7 s). Point `GOLAR_VUE_CACHE_DIR` at a directory
+your CI caches (a relative path is resolved against the working directory,
+e.g. `GOLAR_VUE_CACHE_DIR=node_modules/.cache/vue-codegen`). Entries do not
+depend on where the project is checked out, and those unused for 14 days are
+deleted.
+
 ## Why vue-go-tsc?
 
 - **~5–25× faster** than vue-tsc (project-dependent) — e.g. on the Pulse ERP

@@ -284,6 +284,12 @@ function resolveEnv(env, { cpus, totalMem, instances = 1, idleCpus, availableMem
     workers = Number(out.GOLAR_PLUGIN_WORKERS) || computeCodegenWorkers(Number(out.GOMAXPROCS), availableMem);
     out.GOLAR_PLUGIN = 'vue';
     out.GOLAR_PLUGIN_WORKERS = String(workers);
+    // The codegen runs in other processes: a relative cache directory (e.g.
+    // node_modules/.cache/vue-codegen, kept between CI jobs) is resolved here,
+    // against the directory vue-go-tsc was started in.
+    if (out.GOLAR_VUE_CACHE_DIR) {
+      out.GOLAR_VUE_CACHE_DIR = resolve(out.GOLAR_VUE_CACHE_DIR);
+    }
     if (volar) {
       out.GOLAR_VUE_PLUGIN_ENTRY = volar.pluginEntry;
       out.GOLAR_NODE = volar.nodePath;

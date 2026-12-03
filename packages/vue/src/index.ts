@@ -119,13 +119,31 @@ if (process.env.GOLAR_VUE_DEBUG && isMainThread) {
 
 const vueLanguagePlugin = quietInWorkers(() => core.createVueLanguagePlugin(ts, parsed.options, parsed.vueOptions, (id: string) => id))
 
+// Root of the checkout: the deepest directory holding both the project and
+// the language-core in use. Cache keys are relative to it, so each CI job,
+// checked out at its own path, reuses the entries of the previous one.
+function cacheRoot(): string {
+	if (source === 'bundled') {
+		return projectDir
+	}
+	let root = projectDir
+	while (path.relative(root, source).startsWith('..') && path.dirname(root) !== root) {
+		root = path.dirname(root)
+	}
+	return root
+}
+const root = cacheRoot()
+
 // Everything the generated code depends on besides the .vue file itself,
 // including this plugin: it turns Volar's virtual code into the mappings tsgo
 // reads, so a fixed plugin must not be served the entries of the previous one.
+// Paths under the root (tsconfig options, the vue-tsc directory) are written
+// relative to it.
 function cacheIdentity(): string | undefined {
 	try {
 		const plugin = createHash('sha256').update(fs.readFileSync(fileURLToPath(import.meta.url))).digest('hex')
-		return JSON.stringify([plugin, coreVersion, source, ts.version, parsed.vueOptions, parsed.options])
+		const identity = JSON.stringify([plugin, coreVersion, source, ts.version, parsed.vueOptions, parsed.options])
+		return identity.split(JSON.stringify(root).slice(1, -1)).join('<root>')
 	} catch {
 		return undefined
 	}
@@ -138,5 +156,6 @@ createVolarPlugin({
 	cache: identity === undefined ? undefined : {
 		dir: process.env.GOLAR_VUE_CACHE_DIR ?? path.join(os.homedir(), '.cache', 'vue-go-tsc', 'volar-codegen'),
 		key: identity,
+		root,
 	},
 })
