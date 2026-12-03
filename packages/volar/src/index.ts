@@ -1,6 +1,6 @@
 /// <reference types="@volar/typescript" />
 
-import { createPlugin, type IgnoreDirectiveMapping, type Mapping, type ScriptKind } from '@golar/plugin'
+import { createPlugin, type Mapping, type ScriptKind } from '@golar/plugin'
 import type { LanguagePlugin, VirtualCode } from '@volar/language-core'
 import type ts from 'typescript'
 import { createHash } from 'node:crypto'
@@ -167,7 +167,6 @@ export function createVolarPlugin(opts: CreateVolarPluginOptions) {
 					serviceOffsetsUtf8.set(offset, currentUtf8Pos += Buffer.byteLength(serviceText.slice(sortedServiceOffsets[i-1] ?? 0, offset)))
 				}
 
-				const serviceCovered: [number, number][] = []
 				// One suppression mask per emitted mapping, in the same order.
 				const mappingSuppressedCodes: number[] = []
 				const mappings = verificationMappings
@@ -180,52 +179,30 @@ export function createVolarPlugin(opts: CreateVolarPluginOptions) {
 							const generatedOffset = m.generatedOffsets[i]!
 							const sourceLength = m.lengths[i]!
 							const generatedLength = m.generatedLengths?.[i] ?? sourceLength
-							if (generatedLength > 0) {
-								serviceCovered.push([serviceOffsetsUtf8.get(generatedOffset)!, serviceOffsetsUtf8.get(generatedOffset + generatedLength)!])
-							}
 
 							const sourceOffsetUtf8 = sourceOffsetsUtf8.get(sourceOffset)!
 							const generatedOffsetUtf8 = serviceOffsetsUtf8.get(generatedOffset)!
+							// `satisfies`: a misspelt `serviceLength` made the plugin host fall
+							// back to the source length.
 							return {
 								sourceOffset: sourceOffsetUtf8,
 								serviceOffset: generatedOffsetUtf8,
 								sourceLength: sourceOffsetsUtf8.get(sourceOffset + sourceLength)! - sourceOffsetUtf8,
-								serviceLengths: serviceOffsetsUtf8.get(generatedOffset + generatedLength)! - generatedOffsetUtf8,
-							}
+								serviceLength: serviceOffsetsUtf8.get(generatedOffset + generatedLength)! - generatedOffsetUtf8,
+							} satisfies Mapping
 						})
 					})
 
-  			serviceCovered.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-
-  			const merged: [number, number][] = [];
-  			for (const [s, e] of serviceCovered) {
-  			  const last = merged.at(-1);
-  			  if (!last) {
-						merged.push([s, e])
-					} else if (s <= last[1]) {
-						last[1] = Math.max(last[1], e)
-					} else {
-						merged.push([s, e]);
-					}
-  			}
-
-  			const ignoreMappings: IgnoreDirectiveMapping[] = [];
-  			let cursor = 0;
-
-  			for (const [s, e] of merged) {
-  			  if (s > cursor) {
-						ignoreMappings.push({ serviceOffset: cursor, serviceLength: s - cursor });
-					}
-  			  cursor = Math.max(cursor, e);
-  			}
-
-  			ignoreMappings.push({ serviceOffset: cursor, serviceLength: Buffer.byteLength(serviceText) - cursor });
-
+				// No ignore ranges: like vue-tsc's transformDiagnostic, a diagnostic is
+				// dropped only when its start or end does not map back through these
+				// verification mappings, which the host already does. Masking the
+				// service ranges no mapping covers also dropped errors that map through
+				// zero-length boundary points (`__combineToken`: `v-model` checked as
+				// `modelValue`, camelized props…).
 				return {
 					serviceText,
 					scriptKind: tsScriptKindToGolar(serviceScript?.scriptKind),
 					mappings,
-					ignoreMappings,
 					mappingSuppressedCodes,
 				}
 	}

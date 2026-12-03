@@ -1,6 +1,7 @@
 import { createVolarPlugin } from '@golar/volar'
 import * as bundledCore from '@vue/language-core'
 import bundledCorePkg from '@vue/language-core/package.json' with { type: 'json' }
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import os from 'node:os'
@@ -118,10 +119,13 @@ if (process.env.GOLAR_VUE_DEBUG && isMainThread) {
 
 const vueLanguagePlugin = quietInWorkers(() => core.createVueLanguagePlugin(ts, parsed.options, parsed.vueOptions, (id: string) => id))
 
-// Everything the generated code depends on besides the .vue file itself.
+// Everything the generated code depends on besides the .vue file itself,
+// including this plugin: it turns Volar's virtual code into the mappings tsgo
+// reads, so a fixed plugin must not be served the entries of the previous one.
 function cacheIdentity(): string | undefined {
 	try {
-		return JSON.stringify([coreVersion, source, ts.version, parsed.vueOptions, parsed.options])
+		const plugin = createHash('sha256').update(fs.readFileSync(fileURLToPath(import.meta.url))).digest('hex')
+		return JSON.stringify([plugin, coreVersion, source, ts.version, parsed.vueOptions, parsed.options])
 	} catch {
 		return undefined
 	}
