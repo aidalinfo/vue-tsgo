@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.9] - 2026-12-03
+
+### 🐛 Bug Fixes
+
+- **`--checkers 2` also when little memory is free** — the 10 GiB threshold
+  was compared with the RAM or cgroup limit only. A shared runner with a
+  21 GiB cgroup and 4.5 GiB free kept tsgo's 4 checkers (4.4-4.7 GB peak on
+  Pulse Mobile); the budget is now capped by the memory available at start.
+  With `--extendedDiagnostics` or `VUE_GO_TSC_VERBOSE=1` the budget line shows
+  the arguments the launcher added.
+
 ## [0.3.8] - 2026-12-03
 
 ### ⚡ Performance

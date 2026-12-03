@@ -215,6 +215,17 @@ function withBuildDefaults(args) {
   return build && !builders ? [...args, '--builders', '1'] : args;
 }
 
+// Memory budget of one run (bytes): its share of the RAM or cgroup limit, and
+// never more than what is available right now. A shared runner can have a
+// 21 GiB cgroup with only 3 GiB free (a run got OOM-killed there).
+function computeMemoryBudget(totalMem, instances = 1, availableMem) {
+  if (!Number.isFinite(totalMem) || totalMem <= 0) {
+    return undefined;
+  }
+  const share = totalMem / Math.max(1, Math.floor(instances) || 1);
+  return Number.isFinite(availableMem) && availableMem > 0 ? Math.min(share, availableMem) : share;
+}
+
 // Type-check with 2 checkers instead of tsgo's 4 when the memory budget of
 // this run (`memoryBudget`, bytes) is under LOW_MEMORY_BUDGET, unless the
 // checkers are set (--checkers, --singleThreaded). Not for the --lsp / --api
@@ -605,14 +616,15 @@ async function main() {
       tsconfig: resolveProjectConfig(args, process.cwd()),
     },
   });
+  // Forward the remaining arguments to the binary.
+  const memoryBudget = computeMemoryBudget(resources.totalMem, instances, resources.availableMem);
+  const tsgoArgs = withCheckerDefaults(withBuildDefaults(args), memoryBudget);
   if (wantsBudget(args, process.env)) {
-    console.error(formatBudget(process.env, env, resources));
+    const added = tsgoArgs.slice(args.length).join(' ');
+    console.error(formatBudget(process.env, env, resources) + (added ? `, added ${added}` : ''));
   }
 
-  // Forward the remaining arguments to the binary. The memory budget of this
-  // run is its share of the RAM (or of the cgroup limit).
-  const memoryBudget = resources.totalMem / instances;
-  const child = spawn(BIN_PATH, withCheckerDefaults(withBuildDefaults(args), memoryBudget), {
+  const child = spawn(BIN_PATH, tsgoArgs, {
     stdio: 'inherit',
     shell: false,
     env,
@@ -659,6 +671,7 @@ module.exports = {
   resolveProjectConfig,
   withBuildDefaults,
   withCheckerDefaults,
+  computeMemoryBudget,
   computeCodegenWorkers,
   computeGoMaxProcs,
   computeGoMemLimit,

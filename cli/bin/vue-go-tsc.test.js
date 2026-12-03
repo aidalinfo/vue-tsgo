@@ -10,6 +10,7 @@ const {
   resolveProjectConfig,
   withBuildDefaults,
   withCheckerDefaults,
+  computeMemoryBudget,
   computeCodegenWorkers,
   computeGoMaxProcs,
   computeGoMemLimit,
@@ -401,4 +402,12 @@ test('withCheckerDefaults uses 2 checkers under the low memory budget unless set
   assert.deepStrictEqual(withCheckerDefaults(['--checkers', '4'], low), ['--checkers', '4']);
   assert.deepStrictEqual(withCheckerDefaults(['--singleThreaded'], low), ['--singleThreaded']);
   assert.deepStrictEqual(withCheckerDefaults(['--lsp', '--stdio'], low), ['--lsp', '--stdio']);
+});
+
+test('computeMemoryBudget shares the RAM and never exceeds what is available', () => {
+  assert.strictEqual(computeMemoryBudget(16 * GiB), 16 * GiB);
+  assert.strictEqual(computeMemoryBudget(16 * GiB, 2), 8 * GiB);
+  assert.strictEqual(computeMemoryBudget(21 * GiB, 1, 4.5 * GiB), 4.5 * GiB, 'big cgroup, little free memory');
+  assert.strictEqual(computeMemoryBudget(16 * GiB, 1, 0), 16 * GiB, 'unknown free memory');
+  assert.strictEqual(computeMemoryBudget(0), undefined);
 });
