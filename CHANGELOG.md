@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.5] - 2026-12-03
+
+### 🐛 Bug Fixes
+
+- **Template errors no longer lost with the Volar codegen** — the plugin masked
+  every range of the generated code that no non-empty mapping covered. Volar
+  maps some template constructs only through zero-length boundary points
+  (`v-model` checked as `modelValue`, camelized props…), so their errors were
+  dropped although vue-tsc reports them: 19 missing errors on Pulse Chat. A
+  diagnostic is now dropped only when it does not map back, like vue-tsc's
+  `transformDiagnostic`. The service-side length of each mapping is also sent
+  again (a misspelt field made it fall back to the source length).
+- **Codegen cache tied to the plugin** — cached Volar output is keyed by the
+  plugin itself too, so an upgrade never reuses mappings from an older one.
+
 ## [0.3.4] - 2026-12-03
 
 ### 🐛 Bug Fixes
