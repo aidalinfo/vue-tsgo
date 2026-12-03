@@ -2,6 +2,7 @@ package module
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -1757,8 +1758,15 @@ func (r *resolutionState) readPackageJsonPeerDependencies(packageJsonInfo *packa
 		return ""
 	}
 	nodeModules := packageDirectory[:nodeModulesIndex+len("/node_modules")] + "/"
+	// Sorted, as upstream typescript-go does: map iteration order is random, and
+	// this string is part of the package ID that deduplicates identical package
+	// copies. Unsorted, two pnpm copies of a package with peers merged in some
+	// runs and not in others, so the program (and its incremental state) varied
+	// from one run to the next.
+	names := slices.AppendSeq(make([]string, 0, len(peerDependencies.Value)), maps.Keys(peerDependencies.Value))
+	slices.Sort(names)
 	builder := strings.Builder{}
-	for name := range peerDependencies.Value {
+	for _, name := range names {
 		peerPackageJson := r.getPackageJsonInfo(nodeModules+name /*onlyRecordFailures*/, false)
 		if peerPackageJson != nil {
 			version := peerPackageJson.Contents.Version.Value

@@ -43,6 +43,8 @@ jobs:
         run: |
           KNOWN_FAILURES='TestComponentEventCompound|TestComponentPropTypeMismatchDefinePropsVariable|TestCssModuleDefaultBindingInTemplate|TestCssModuleNamedBindingInTemplate|TestDefineEmitsVariableDecl|TestDefineExposeCallExpression|TestDefineModelEmitsDollar|TestDefinePropsCallExpression|TestDefinePropsVariableDecl|TestDefinePropsWithDefaults|TestGlobalTypesNoErrors|TestRequiredDefineModelProps|TestSetupGeneric|TestSetupGenericDefineModel|TestTSDirectivesResetByText|TestTSDirectivesSuppressDiagnostics|TestVForArraySource|TestVForIterableSource|TestVForNumberSource|TestVForStringSource'
           go test ./internal/vue/tests/... -count=1 -skip "^($KNOWN_FAILURES)\$"
+          # Correctifs reportés dans thirdparty/typescript-go et couverts par un test unitaire.
+          go test ./thirdparty/typescript-go/internal/module/... -count=1
       - name: Tests du lanceur et de l'installeur
         run: node --test cli/bin/vue-go-tsc.test.js cli/install.test.js
 
