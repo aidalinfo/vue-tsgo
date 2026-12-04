@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.11] - 2026-12-04
+
+### 🐛 Bug Fixes
+
+- **"Excessively deep" errors (TS2589) no longer move from run to run** —
+  every file was checked in its own task, all racing for their checker's
+  lock, so the order files were checked in changed on each run, even with
+  `--checkers 1`. That order decides which file first pays for instantiating
+  a deep type, hence where TS2589 lands (myPromo: one run in two or three
+  reported it in another composable). Each checker now checks its files in
+  program order, like tsc.
+
 ## [0.3.10] - 2026-12-03
 
 ### ⚡ Performance

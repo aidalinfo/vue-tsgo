@@ -47,6 +47,7 @@ jobs:
           go test ./internal/mapping/... -count=1
           # Correctifs reportés dans thirdparty/typescript-go et couverts par un test unitaire.
           go test ./thirdparty/typescript-go/internal/module/... -count=1
+          go test ./thirdparty/typescript-go/internal/compiler/ -run 'TestFilesByChecker' -count=1 -v
       - name: Tests du lanceur et de l'installeur
         run: node --test cli/bin/vue-go-tsc.test.js cli/install.test.js
 

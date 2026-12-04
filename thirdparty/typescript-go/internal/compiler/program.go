@@ -464,13 +464,46 @@ func (p *Program) collectDiagnostics(ctx context.Context, sourceFile *ast.Source
 func (p *Program) collectDiagnosticsFromFiles(ctx context.Context, sourceFiles []*ast.SourceFile, concurrent bool, collect func(context.Context, *ast.SourceFile) []*ast.Diagnostic) [][]*ast.Diagnostic {
 	diagnostics := make([][]*ast.Diagnostic, len(sourceFiles))
 	wg := core.NewWorkGroup(!concurrent || p.SingleThreaded())
-	for i, file := range sourceFiles {
+	for _, group := range p.filesByChecker(sourceFiles) {
 		wg.Queue(func() {
-			diagnostics[i] = collect(ctx, file)
+			for _, i := range group {
+				diagnostics[i] = collect(ctx, sourceFiles[i])
+			}
 		})
 	}
 	wg.RunAndWait()
 	return diagnostics
+}
+
+// filesByChecker groups the indices of sourceFiles by the checker each file
+// is assigned to, in their order, so that every checker checks its files in
+// program order, as tsc does. With one task per file they raced for the
+// checker's lock: the order changed from run to run, and with it which file
+// paid first for instantiating a deep type, i.e. where an "excessively deep"
+// error (TS2589) landed, even with --checkers 1.
+func (p *Program) filesByChecker(sourceFiles []*ast.SourceFile) [][]int {
+	pool, ok := p.checkerPool.(*checkerPool)
+	if !ok {
+		groups := make([][]int, len(sourceFiles))
+		for i := range sourceFiles {
+			groups[i] = []int{i}
+		}
+		return groups
+	}
+	pool.createCheckers()
+	var groups [][]int
+	groupOf := make(map[*checker.Checker]int, len(pool.checkers))
+	for i, file := range sourceFiles {
+		c := pool.fileAssociations[file]
+		g, ok := groupOf[c]
+		if !ok {
+			g = len(groups)
+			groupOf[c] = g
+			groups = append(groups, nil)
+		}
+		groups[g] = append(groups[g], i)
+	}
+	return groups
 }
 
 func (p *Program) GetSyntacticDiagnostics(ctx context.Context, sourceFile *ast.SourceFile) []*ast.Diagnostic {
